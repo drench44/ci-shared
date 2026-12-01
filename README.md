@@ -23,6 +23,9 @@ runners, self-hosted runners, macOS (stock bash 3.2) and Linux.
 Add `examples/pr-policy.yml` to a repo as `.github/workflows/pr-policy.yml`.
 Private repos pass their self-hosted runner labels, for example
 `runs-on: '["self-hosted"]'`; public repos pass `'"ubuntu-latest"'`.
+The example carries a concurrency group per PR that cancels the superseded
+run, so body edits and label changes do not pile repeat runs onto a
+self-hosted runner.
 
 Rules, for PRs opened by `drench44` (other people and bots pass with a notice):
 
@@ -48,7 +51,10 @@ labels change.
 
 Add `examples/main-watch.yml` as `.github/workflows/main-watch.yml` (branch
 `master` for repos that use it). Pin it to a ci-policy commit by full SHA and
-pass the same SHA as `ci-policy-ref`. On every push to the default branch,
+pass the same SHA as `ci-policy-ref`. Keep the example's concurrency group:
+scheduled re-checks share one group (waiting ones collapse into the newest),
+and each push run has its own, because a push run cancelled while waiting
+would leave its commits unjudged. On every push to the default branch,
 each new commit must match `policy/main-allowlist.json` (the only allow list:
 there is no per-caller `allow-rules` input, since rules a watched repo passed
 in would let a push allow itself) or have reached the branch through a merged

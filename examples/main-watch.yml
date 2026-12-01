@@ -14,6 +14,14 @@ permissions:
   actions: read     # require-checks: auto lists the repo's workflows
   statuses: write   # the ci-policy/main-watch status on each judged commit
   issues: write
+# The hourly re-checks share one group and never cancel a running one, so
+# while the runner is busy the waiting re-checks collapse into the newest
+# instead of piling up. Each push run gets a group of its own (its run id):
+# it alone judges that push's commits, and a cancelled one would leave them
+# unjudged, since the re-check reads only commits already marked pending.
+concurrency:
+  group: main-watch-${{ github.event_name == 'push' && github.run_id || 'recheck' }}
+  cancel-in-progress: false
 jobs:
   watch:
     # Pin to a ci-policy commit (full SHA), and pass the same SHA as

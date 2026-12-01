@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
   pull-requests: read
+# One run per pull request: a newer event (a push, a body edit, a label)
+# cancels the older run, whose verdict no longer counts (main-watch reads only
+# the newest run of each check). Repeat runs stay off a runner's few slots.
+concurrency:
+  group: pr-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   policy:
     # Pin to a ci-policy commit (full SHA) and pass the same SHA as ci-policy-ref.
