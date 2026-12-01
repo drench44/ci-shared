@@ -156,6 +156,20 @@ class MainWatchWiringTests(unittest.TestCase):
             with self.subTest(caller=os.path.basename(caller)):
                 self.assertRegex(read(caller), r"schedule:\n\s+- cron: ")
 
+    def test_example_callers_carry_their_concurrency_group(self):
+        """A caller on a self-hosted runner with a few slots must not pile up
+        repeat runs. pr-policy: one group per PR, the superseded run cancelled
+        (only the newest run of a check counts). main-watch: re-checks share
+        one group and never cancel a running one, while each push run has a
+        group of its own, since a cancelled push run leaves its commits
+        unjudged (the re-check reads only commits already marked pending)."""
+        pr = read(os.path.join(ROOT, "examples", "pr-policy.yml"))
+        self.assertRegex(pr, r"\nconcurrency:\n  group: pr-policy-\$\{\{ github\.event\.pull_request\.number \}\}\n"
+                             r"  cancel-in-progress: true\n")
+        mw = read(os.path.join(ROOT, "examples", "main-watch.yml"))
+        self.assertRegex(mw, r"\nconcurrency:\n  group: main-watch-\$\{\{ github\.event_name == 'push' && github\.run_id \|\| 'recheck' \}\}\n"
+                             r"  cancel-in-progress: false\n")
+
 
 if __name__ == "__main__":
     unittest.main()
