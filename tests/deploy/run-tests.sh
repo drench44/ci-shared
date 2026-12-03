@@ -477,7 +477,7 @@ teardown
 
 setup "bad settings are config errors (3) before anything happens"
 for kv in DL_SNAPSHOT_KEEP=0 DL_SNAPSHOT_KEEP=x DL_HEALTH_TIMEOUT=abc DL_HEALTH_SETTLE=soon \
-          DL_HEALTH_INTERVAL=x DL_SERVICE=a/b DL_SERVICE=../x "DL_HEALTH_REQUIRE='.a['" \
+          DL_HEALTH_INTERVAL=x DL_HEALTH_WARMUP_TIMEOUT=slow DL_SERVICE=a/b DL_SERVICE=../x "DL_HEALTH_REQUIRE='.a['" \
           "DL_HEALTH_JQ='.ok =='" DL_HEALTH_JQ=true "DL_HEALTH_REQUIRE='   '"; do
   : >"$STUB_STATE/calls"
   run_deploy "$kv" "$( [[ $kv == DL_HEALTH_REQUIRE=* ]] && echo DL_HEALTH_JQ= )"
@@ -1235,6 +1235,77 @@ run_deploy DL_TAG_PUSH=yes
 assert_eq "$RC" 3 "$OUT"
 assert_contains "$OUT" "DL_TAG_PUSH must be 1, local or 0"
 teardown
+
+# ---- warm-up (2.3.0): a slow start is not a failure; a real failure still is --
+# 2026-12-01: a service whose first answer waits on an outside feed was not
+# healthy within 180 s, was rolled back, and the rollback (same window, same
+# warm-up) was judged dead: "SERVICE IS DOWN" while the process was up.
+
+setup "warm-up: an app that says it is warming up gets the longer window"
+printf '%s\n' 'ok {"ok":false,"warming":true}' 'ok {"ok":false,"warming":true}' \
+  'ok {"ok":false,"warming":true}' 'ok {"ok":true}' >"$STUB_STATE/health"
+run_deploy DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=5 "DL_HEALTH_WARMING='.warming == true'" DL_TAG_PUSH=0
+assert_eq "$RC" 0 "$OUT"
+assert_contains "$OUT" "healthy after 4 check(s)"
+assert_not_contains "$CALLS" "--no-build"
+teardown
+
+setup "warm-up: without the setting the same slow start fails as before (nothing changes by default)"
+printf '%s\n' 'ok {"ok":false,"warming":true}' 'ok {"ok":false,"warming":true}' \
+  'ok {"ok":false,"warming":true}' 'ok {"ok":true}' >"$STUB_STATE/health"
+run_deploy DL_HEALTH_TIMEOUT=0 DL_TAG_PUSH=0
+assert_contains "$OUT" "not healthy after 0s"
+assert_contains "$CALLS" "--no-build"
+teardown
+
+setup "warm-up: only the warming window stretches, even with a warm-up limit set"
+printf '%s\n' 'ok {"ok":false,"warming":true}' 'ok {"ok":false,"warming":true}' \
+  'ok {"ok":false,"warming":true}' 'ok {"ok":true}' >"$STUB_STATE/health"
+# warming is declared by a field this app never sends: the failure is a plain one
+t0=$SECONDS
+run_deploy DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=30 "DL_HEALTH_WARMING='.nothing == true'" DL_TAG_PUSH=0
+(( SECONDS - t0 < 20 )) && ok || fail "a non-warming failure waited out the warm-up window"
+assert_contains "$OUT" "not healthy after 0s"
+teardown
+
+setup "warm-up: a warm-up that never ends still fails at the warm-up limit and rolls back"
+echo 'ok {"ok":false,"warming":true}' >"$STUB_STATE/health"
+run_deploy DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=1 "DL_HEALTH_WARMING='.warming == true'" DL_TAG_PUSH=0
+assert_contains "$OUT" "not healthy after 1s"
+assert_contains "$OUT" "the app says it is still warming up"
+assert_contains "$CALLS" "docker compose up -d --no-build --force-recreate web"
+teardown
+
+setup "warm-up: a rollback judged by liveness waits out a process that answers 503 while it starts"
+printf 'fail\n' >"$STUB_STATE/health_pre"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+printf '%s\n' 'http 503 starting' 'http 503 starting' 'http 503 starting' 'ok {}' >"$STUB_STATE/live"
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=5 DL_TAG_PUSH=0
+assert_eq "$RC" 1 "(rolled back; the old version came up while the rollback was waiting) $OUT"
+assert_contains "$OUT" "rolled back, and the old version passes liveness (http://box/live)"
+assert_not_contains "$OUT" "SERVICE IS DOWN"
+teardown
+
+setup "warm-up: without the setting that rollback is not waited for, and a process that answers is not called down"
+printf 'fail\n' >"$STUB_STATE/health_pre"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+printf '%s\n' 'http 503 starting' 'http 503 starting' 'http 503 starting' 'ok {}' >"$STUB_STATE/live"
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_TAG_PUSH=0
+assert_eq "$RC" 5 "$OUT"
+assert_contains "$OUT" "the old version's process is UP and answers HTTP"
+assert_contains "$OUT" "docker tag hub-web:$PRE hub-web:latest && docker compose up"
+assert_not_contains "$OUT" "SERVICE IS DOWN"
+teardown
+
+setup "warm-up: a rollback that answers nothing at all is still DOWN"
+printf 'fail\n' >"$STUB_STATE/health_pre"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+echo fail >"$STUB_STATE/live"
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=5 DL_TAG_PUSH=0
+assert_eq "$RC" 2 "$OUT"
+assert_contains "$OUT" "SERVICE IS DOWN"
+teardown
+
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

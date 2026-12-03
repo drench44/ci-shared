@@ -5,7 +5,13 @@
 # next line of $STUB_STATE/health ("ok <body>" or "fail"); the last line repeats.
 # A URL ending in /live is the liveness URL: pre probes read live_pre, every
 # other call the next line of live; both default to "ok {}" when absent.
+# A line "http <code> <body>" is a server that ANSWERS with that status: curl -f
+# fails on it (exit 22), a plain fetch gets the body. A call with -w (the
+# status-code probe) never consumes a line: it reads the line the last real
+# fetch used (the first line before any), and prints 200 for "ok", the code for
+# "http <code>", and 000 for "fail".
 S="$STUB_STATE"
+ARGV=("$@")
 printf 'curl %s\n' "$*" >>"$S/calls"
 url="${*: -1}"
 next_line() {  # $1 = sequence file, $2 = its counter file, $3 = default line
@@ -16,6 +22,29 @@ next_line() {  # $1 = sequence file, $2 = its counter file, $3 = default line
   (( n > total )) && n=$total
   sed -n "${n}p" "$1"
 }
+peek_line() {  # $1 = sequence file, $2 = its counter file, $3 = default line
+  [[ -f "$1" ]] || { printf '%s' "$3"; return; }
+  local n total
+  n=$(cat "$2" 2>/dev/null || echo 1); (( n < 1 )) && n=1
+  total=$(wc -l <"$1" | tr -d ' ')
+  (( n > total )) && n=$total
+  sed -n "${n}p" "$1"
+}
+want_code=0
+for a in "$@"; do [[ "$a" == -w ]] && want_code=1; done
+if (( want_code )); then
+  if [[ "$url" == */live ]]; then
+    line=$(peek_line "$S/live" "$S/live_count" 'ok {}')
+  else
+    line=$(peek_line "$S/health" "$S/curl_count" fail)
+  fi
+  case "$line" in
+    ok\ *) printf 200 ;;
+    http\ *) set -- $line; printf '%s' "$2" ;;
+    *) printf 000; exit 7 ;;
+  esac
+  exit 0
+fi
 if [[ "$url" == */live ]]; then
   if [[ "${DL_PROBE:-}" == pre ]]; then
     line=$(cat "$S/live_pre" 2>/dev/null || echo 'ok {}')
@@ -29,5 +58,8 @@ else
 fi
 case "$line" in
   ok\ *) printf '%s' "${line#ok }"; exit 0 ;;
+  http\ *) set -- $line; code="$2"; body="${line#http $code }"
+    for a in "${ARGV[@]}"; do [[ "$a" == -fsS || "$a" == -f* ]] && { echo "curl: (22) The requested URL returned error: $code" >&2; exit 22; }; done
+    printf '%s' "$body"; exit 0 ;;
   *) echo "curl: (7) Failed to connect" >&2; exit 7 ;;
 esac
