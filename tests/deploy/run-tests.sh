@@ -1446,6 +1446,7 @@ echo 'http 503 starting' >"$STUB_STATE/live"
 WF="$T/warmfile"
 OUT=$({
   PATH="$HERE/stubs:$PATH"
+  # shellcheck source=../../deploy/deploy-lib.sh
   source "$LIB"
   DL_HEALTH_URL=http://box/health DL_LIVENESS_URL=http://box/live
   DL_HEALTH_TIMEOUT=10 DL_HEALTH_WARMUP_TIMEOUT=10 DL_WARM_FILE="$WF"
@@ -1456,6 +1457,7 @@ assert_contains "$OUT" "HTTP 503"
 [[ ! -e "$WF" ]] && ok || fail "a 503 was noted as warming although no longer window is configured"
 OUT=$({
   PATH="$HERE/stubs:$PATH"
+  # shellcheck source=../../deploy/deploy-lib.sh
   source "$LIB"
   DL_HEALTH_URL=http://box/health DL_LIVENESS_URL=http://box/live
   DL_HEALTH_TIMEOUT=10 DL_HEALTH_WARMUP_TIMEOUT=20 DL_WARM_FILE="$WF"
