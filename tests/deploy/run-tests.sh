@@ -1292,18 +1292,106 @@ echo 'ok {"ok":false}' >"$STUB_STATE/health"
 printf '%s\n' 'http 503 starting' 'http 503 starting' 'http 503 starting' 'ok {}' >"$STUB_STATE/live"
 run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_TAG_PUSH=0
 assert_eq "$RC" 5 "$OUT"
-assert_contains "$OUT" "the old version's process is UP and answers HTTP"
+assert_contains "$OUT" "the process answers but is not ready or degraded"
+assert_contains "$OUT" "result=rolled-back-not-ready"
+assert_contains "$(cat "$T/boxstate/deploys.log")" "result=rolled-back-not-ready rc=5"
 assert_contains "$OUT" "docker tag hub-web:$PRE hub-web:latest && docker compose up"
 assert_not_contains "$OUT" "SERVICE IS DOWN"
+# No second request: every failed liveness fetch made exactly one status probe
+# (inside dl_live_once); the verdict made none of its own.
+fetches=$(cat "$STUB_STATE/live_count")
+codes=$(grep -c 'curl .*-w .*/live' "$STUB_STATE/calls")
+assert_eq "$codes" "$fetches" "(one status probe per liveness fetch, none for the verdict)"
 teardown
 
-setup "warm-up: a rollback that answers nothing at all is still DOWN"
+setup "warm-up: a rollback that answers nothing at all is still DOWN, with its result tag and no extra probe"
 printf 'fail\n' >"$STUB_STATE/health_pre"
 echo 'ok {"ok":false}' >"$STUB_STATE/health"
 echo fail >"$STUB_STATE/live"
 run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=5 DL_TAG_PUSH=0
 assert_eq "$RC" 2 "$OUT"
 assert_contains "$OUT" "SERVICE IS DOWN"
+assert_contains "$OUT" "result=down"
+assert_not_contains "$OUT" "result=rolled-back-not-ready"
+fetches=$(cat "$STUB_STATE/live_count")
+codes=$(grep -c 'curl .*-w .*/live' "$STUB_STATE/calls")
+assert_eq "$codes" "$fetches" "(one status probe per liveness fetch, none for the verdict)"
+teardown
+
+setup "warm-up: liveness answering 500 is a plain timeout, not a warm-up (the process answers, so exit 5, not DOWN)"
+printf 'fail\n' >"$STUB_STATE/health_pre"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+printf '%s\n' 'http 500 boom' 'http 500 boom' 'http 500 boom' 'ok {}' >"$STUB_STATE/live"
+t0=$SECONDS
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=30 DL_TAG_PUSH=0
+(( SECONDS - t0 < 20 )) && ok || fail "a 500 waited out the warm-up window"
+assert_eq "$RC" 5 "$OUT"
+assert_not_contains "$OUT" "warm-up window"
+assert_contains "$OUT" "result=rolled-back-not-ready"
+teardown
+
+setup "warm-up: a status the service did not name does not stretch; one it named does, and the log says which probe"
+printf 'fail\n' >"$STUB_STATE/health_pre"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+printf '%s\n' 'http 503 starting' 'http 503 starting' 'ok {}' >"$STUB_STATE/live"
+t0=$SECONDS
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=30 DL_LIVENESS_WARMING_CODES=504 DL_TAG_PUSH=0
+(( SECONDS - t0 < 20 )) && ok || fail "503 stretched although the service named only 504"
+assert_eq "$RC" 5 "$OUT"
+teardown
+
+setup "warm-up: the stretch is logged with the probe type"
+printf 'fail\n' >"$STUB_STATE/health_pre"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+printf '%s\n' 'http 504 starting' 'http 504 starting' 'ok {}' >"$STUB_STATE/live"
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=5 "DL_LIVENESS_WARMING_CODES='503, 504'" DL_TAG_PUSH=0
+assert_eq "$RC" 1 "$OUT"
+assert_contains "$OUT" "warm-up window applies (liveness probe answered HTTP 504)"
+teardown
+
+setup "warm-up: a health probe that says warming logs its type, and the limit line names the window"
+printf '%s\n' 'ok {"ok":false,"warming":true}' >"$STUB_STATE/health"
+run_deploy DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=1 "DL_HEALTH_WARMING='.warming == true'" DL_TAG_PUSH=0
+assert_contains "$OUT" "warm-up window applies (health probe: the app says it is warming up)"
+assert_contains "$OUT" "not healthy after 1s (warm-up window)"
+teardown
+
+setup "warm-up: a plain timeout does not say warm-up window"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+run_deploy DL_HEALTH_TIMEOUT=0 DL_TAG_PUSH=0
+assert_contains "$OUT" "not healthy after 0s ("
+assert_not_contains "$OUT" "(warm-up window)"
+teardown
+
+setup "warm-up: a warm-up window set without the health timeout being shorter never arms the liveness stretch"
+printf 'fail\n' >"$STUB_STATE/health_pre"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+printf '%s\n' 'http 503 starting' 'http 503 starting' 'ok {}' >"$STUB_STATE/live"
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_TAG_PUSH=0
+assert_eq "$RC" 5 "(no warm-up configured: a 503 is a plain failure) $OUT"
+assert_not_contains "$OUT" "warm-up window"
+teardown
+
+setup "warm-up: settings are checked before anything restarts"
+run_deploy "DL_HEALTH_WARMING='.warming =='" DL_HEALTH_WARMUP_TIMEOUT=5
+assert_eq "$RC" 3 "$OUT"
+assert_contains "$OUT" "DL_HEALTH_WARMING is not a valid jq expression"
+assert_not_contains "$CALLS" "up -d"
+run_deploy DL_LIVENESS_WARMING_CODES=abc
+assert_eq "$RC" 3 "$OUT"
+assert_contains "$OUT" "DL_LIVENESS_WARMING_CODES must be HTTP status codes"
+run_deploy "DL_HEALTH_WARMING='.warming == true'" DL_TAG_PUSH=0
+assert_contains "$OUT" "DL_HEALTH_WARMING is set without DL_HEALTH_WARMUP_TIMEOUT"
+run_deploy DL_HEALTH_WARMUP_TIMEOUT=5 DL_TAG_PUSH=0
+assert_contains "$OUT" "DL_HEALTH_WARMUP_TIMEOUT is set without DL_HEALTH_WARMING"
+run_deploy "DL_HEALTH_WARMING='.warming == true'" DL_HEALTH_WARMUP_TIMEOUT=5 DL_TAG_PUSH=0
+assert_not_contains "$OUT" "is set without"
+teardown
+
+setup "warm-up: when no temp file can be made the stretch is off and the log says so"
+echo 'ok {"ok":false,"warming":true}' >"$STUB_STATE/health"
+run_deploy DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=5 "DL_HEALTH_WARMING='.warming == true'" DL_TAG_PUSH=0 TMPDIR=/nonexistent-dir-for-test
+assert_contains "$OUT" "warm-up window is disabled"
 teardown
 
 

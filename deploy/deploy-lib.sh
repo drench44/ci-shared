@@ -59,9 +59,10 @@ DL_LIB_VERSION="2.3.0"
 # window, both failed while the app was alive and still starting (2026-12-01,
 # 180 s, a feed waiting on its first fetch). A service can say so: when a
 # probe fails but the app reports it is warming up (DL_HEALTH_WARMING true on
-# the JSON, or, for a liveness probe, the process answers HTTP with a non-2xx
-# status), the deadline stretches to DL_HEALTH_WARMUP_TIMEOUT. A probe that
-# fails any other way (connection refused, a timeout, a JSON gate failing
+# the JSON, or, for a liveness probe, the process answers HTTP with a status
+# the service names in DL_LIVENESS_WARMING_CODES, default 503), the deadline
+# stretches to DL_HEALTH_WARMUP_TIMEOUT, and only when that is set above
+# DL_HEALTH_TIMEOUT. A probe that fails any other way (connection refused, a timeout, a JSON gate failing
 # while the app does not claim to be warming) keeps the plain
 # DL_HEALTH_TIMEOUT. The stretch applies to the deploy and to the rollback.
 #   (2026-09-23: the first real family-hub deploy rolled back a hub with no
@@ -76,7 +77,8 @@ DL_LIB_VERSION="2.3.0"
 #      does not answer
 #   3  config or precondition problem; nothing was restarted (box files restored)
 #   4  deployed and healthy, but a git tag could not be created or pushed
-#   5  up but not as intended: the service answers liveness, but the rollback
+#   5  up but not as intended: the service answers liveness (or, after a
+#      rollback, answers HTTP with a non-2xx status: up, not ready), but the rollback
 #      is incomplete (a service had no rollback point, the files could not be
 #      put back) or the old version fails a check it passed before the deploy
 #   6  nothing restarted, but dl_sync's files could not be taken back off the
@@ -125,6 +127,11 @@ DL_LIB_VERSION="2.3.0"
 #   DL_HEALTH_WARMUP_TIMEOUT  seconds to wait when the last failed probe was a
 #                       warm-up (see "Warm-up"). Default: DL_HEALTH_TIMEOUT,
 #                       so a config that sets nothing waits exactly as before.
+#   DL_LIVENESS_WARMING_CODES  HTTP statuses (space or comma separated) a
+#                       liveness probe may answer while the process is starting
+#                       up, which stretch the deadline like DL_HEALTH_WARMING.
+#                       Default 503. A 404, 500, 502 or a squatter on the port
+#                       never stretches it. Needs DL_HEALTH_WARMUP_TIMEOUT.
 #   DL_HEALTH_INTERVAL  seconds between polls. Default 5.
 #   DL_REQUIRE_FILES    files (relative to DL_COMPOSE_DIR) that must exist and be
 #                       non-empty on the box before restarting, e.g. ".env config.json".
@@ -346,6 +353,22 @@ dl_preflight() {
       dl_err "DL_HEALTH_FRESH line '$line' must be '<jq path> <max age seconds>'"; return 3
     fi
   done <<<"${DL_HEALTH_FRESH:-}"
+  local warming
+  warming=$(_dl_trim "${DL_HEALTH_WARMING:-}")
+  if [[ -n "$warming" ]]; then
+    # Syntax only: runtime errors on the null input of this check are fine.
+    if ! jq -n "try ($warming) catch null" >/dev/null 2>&1; then
+      dl_err "DL_HEALTH_WARMING is not a valid jq expression: $warming"; return 3
+    fi
+  fi
+  if [[ -n "$warming" && -z "${DL_HEALTH_WARMUP_TIMEOUT:-}" ]]; then
+    dl_warn "DL_HEALTH_WARMING is set without DL_HEALTH_WARMUP_TIMEOUT, so it has no effect"
+  elif [[ -z "$warming" && -n "${DL_HEALTH_WARMUP_TIMEOUT:-}" ]]; then
+    dl_warn "DL_HEALTH_WARMUP_TIMEOUT is set without DL_HEALTH_WARMING; only a liveness answer with a DL_LIVENESS_WARMING_CODES status (default 503) will use it"
+  fi
+  if [[ ! "$(_dl_trim "${DL_LIVENESS_WARMING_CODES:-503}")" =~ ^[0-9]{3}([ ,]+[0-9]{3})*$ ]]; then
+    dl_err "DL_LIVENESS_WARMING_CODES must be HTTP status codes like '503' or '503 504', not '${DL_LIVENESS_WARMING_CODES}'"; return 3
+  fi
   local name val
   for name in DL_HEALTH_TIMEOUT DL_HEALTH_WARMUP_TIMEOUT DL_SNAPSHOT_KEEP; do
     val="${!name:-}"
@@ -751,35 +774,51 @@ _dl_http_code() {
   printf '%s' "$code"
 }
 
-# True when the process behind the liveness URL answers HTTP at all, with any
-# status. A 503 is an answer: the process is up and saying it is not ready.
-dl_answers_http() {
-  [[ "$(_dl_http_code "$(_dl_liveness_url)")" != 000 ]]
+# True when the last dl_live_once recorded an HTTP status: the process answers,
+# with a non-2xx status (a 503 while it warms up). It reads the status that
+# probe saw; it makes no request.
+_dl_last_live_answered() {
+  local c
+  c=$(cat "${DL_LIVE_CODE_FILE:-/dev/null}" 2>/dev/null) || return 1
+  [[ "$c" =~ ^[0-9]{3}$ && "$c" != 000 ]]
 }
 
 # A probe calls this when the app says it is warming up; dl_wait_healthy reads it.
+# $1 says which probe saw it, for the log.
 _dl_note_warming() {
-  [[ -n "${DL_WARM_FILE:-}" ]] && : >"$DL_WARM_FILE"
+  [[ -n "${DL_WARM_FILE:-}" ]] && printf '%s' "${1:-}" >"$DL_WARM_FILE"
   return 0
 }
 
+# True when a warm-up window is configured longer than the plain one.
+_dl_warmup_configured() {
+  local w="${DL_HEALTH_WARMUP_TIMEOUT:-}"
+  [[ -n "$w" && "$w" =~ ^[0-9]+$ ]] && (( w > ${DL_HEALTH_TIMEOUT:-120} ))
+}
+
 # One liveness probe: the process answers 2xx. Prints the reason on failure.
-# A failure that still got an HTTP status is a warm-up signal (the process is
-# up and not ready), not a dead process.
+# The status of the probe is kept in $DL_LIVE_CODE_FILE (set by dl_run for the
+# rollback), so the verdict "up, not ready" vs "down" needs no second request
+# later. Only a status the service names in DL_LIVENESS_WARMING_CODES
+# (default 503), with a warm-up window configured, counts as warming up.
 dl_live_once() {
-  local url out code
+  local url out code c
   url=$(_dl_liveness_url)
   if ! out=$(_dl_fetch "$url"); then
-    if [[ -n "${DL_WARM_FILE:-}" ]]; then
-      code=$(_dl_http_code "$url")
-      if [[ "$code" != 000 ]]; then
-        _dl_note_warming
-        out="$out (HTTP $code: the process answers but is not ready)"
+    code=$(_dl_http_code "$url")
+    [[ -z "${DL_LIVE_CODE_FILE:-}" ]] || printf '%s' "$code" >"$DL_LIVE_CODE_FILE"
+    if [[ "$code" != 000 ]]; then
+      out="$out (HTTP $code: the process answers but is not ready)"
+      if [[ -n "${DL_WARM_FILE:-}" ]] && _dl_warmup_configured; then
+        for c in $(_dl_trim "${DL_LIVENESS_WARMING_CODES:-503}" | tr ',' ' '); do
+          [[ "$c" == "$code" ]] && _dl_note_warming "liveness probe answered HTTP $code"
+        done
       fi
     fi
     printf 'liveness %s: %s' "$url" "$out"
     return 1
   fi
+  [[ -z "${DL_LIVE_CODE_FILE:-}" ]] || printf '200' >"$DL_LIVE_CODE_FILE"
   return 0
 }
 
@@ -808,9 +847,9 @@ dl_health_once() {
     said=$(printf '%s' "$body" | jq -r "(${DL_HEALTH_PROBLEMS:-.problems}) // empty
       | if type == \"array\" then map(tostring) | join(\"; \") else tostring end" 2>/dev/null) || said=""
     said=$(_dl_trim "${said:0:400}")
-    if [[ -n "${DL_WARM_FILE:-}" && -n "$(_dl_trim "${DL_HEALTH_WARMING:-}")" ]] \
+    if [[ -n "${DL_WARM_FILE:-}" ]] && _dl_warmup_configured && [[ -n "$(_dl_trim "${DL_HEALTH_WARMING:-}")" ]] \
        && [[ "$(printf '%s' "$body" | jq -r "try (${DL_HEALTH_WARMING}) catch false" 2>/dev/null)" == true ]]; then
-      _dl_note_warming
+      _dl_note_warming "health probe: the app says it is warming up"
       said="${said:+$said; }the app says it is still warming up"
     fi
     printf '%s' "${why:-health program failed}${said:+ (the app says: $said)}"
@@ -831,8 +870,11 @@ dl_wait_healthy() {
   local timeout="${DL_HEALTH_TIMEOUT:-120}" interval="${DL_HEALTH_INTERVAL:-5}"
   local settle="${DL_HEALTH_SETTLE:-10}" warmup="${DL_HEALTH_WARMUP_TIMEOUT:-}"
   [[ -n "$warmup" ]] || warmup=$timeout
-  local start=$SECONDS reason tries=0 limit warmf rc=0
+  local start=$SECONDS reason tries=0 limit warmf rc=0 stretched="" why
   warmf=$(mktemp "${TMPDIR:-/tmp}/dl-warm.XXXXXX") || warmf=""
+  if [[ -z "$warmf" ]] && (( warmup > timeout )); then
+    dl_warn "could not create a temp file, so the warm-up window is disabled for this check (plain ${timeout}s)"
+  fi
   rm -f "$warmf"
   while :; do
     tries=$((tries + 1))
@@ -852,9 +894,15 @@ dl_wait_healthy() {
     # The last failed probe says whether the app is warming up (a longer
     # allowance) or failing (the plain one).
     limit=$timeout
-    if [[ -n "$warmf" && -e "$warmf" ]] && (( warmup > timeout )); then limit=$warmup; fi
+    if [[ -n "$warmf" && -e "$warmf" ]] && (( warmup > timeout )); then
+      limit=$warmup
+      if [[ -z "$stretched" ]]; then
+        stretched=1; why=$(cat "$warmf" 2>/dev/null)
+        dl_log "warm-up window applies (${why:-warming}): waiting up to ${warmup}s instead of ${timeout}s"
+      fi
+    fi
     if (( SECONDS - start >= limit )); then
-      dl_err "not healthy after ${limit}s ($tries checks). Last: $reason"
+      dl_err "not healthy after ${limit}s${stretched:+ (warm-up window)} ($tries checks). Last: $reason"
       rc=1
       break
     fi
@@ -968,6 +1016,8 @@ _dl_restore_traps() {
   trap - EXIT INT TERM HUP
   [[ -n "${DL_SAVED_TRAPS:-}" ]] && eval "$DL_SAVED_TRAPS"
   DL_SAVED_TRAPS=""
+  [[ -z "${DL_LIVE_CODE_FILE:-}" ]] || rm -f "$DL_LIVE_CODE_FILE"
+  unset DL_LIVE_CODE_FILE
   return 0
 }
 
@@ -981,6 +1031,7 @@ _dl_on_exit() {
       ;;
   esac
   DL_PHASE=""
+  [[ -z "${DL_LIVE_CODE_FILE:-}" ]] || rm -f "$DL_LIVE_CODE_FILE"
   trap - EXIT INT TERM HUP
   exit "$rc"
 }
@@ -1112,6 +1163,8 @@ dl_run() {
   fi
 
   DL_PHASE=rolling-back
+  DL_LIVE_CODE_FILE=$(mktemp "${TMPDIR:-/tmp}/dl-livecode.XXXXXX") || DL_LIVE_CODE_FILE=""
+  export DL_LIVE_CODE_FILE
   dl_git_tag "failed-deploy/$DL_SERVICE/$DL_STAMP-$DL_SHORT_SHA" "$DL_FULL_SHA" \
     "Deploy of $DL_SERVICE at $DL_SHORT_SHA ($DL_STAMP) was unhealthy and rolled back." || true
   local live_reason gate_name
@@ -1122,10 +1175,12 @@ dl_run() {
     _dl_restore_traps
     if live_reason=$(dl_live_once); then
       dl_err "no image rollback point was recorded, so nothing was rolled back: the NEW build still runs and failed the gate. It answers liveness ($(_dl_liveness_url)), so it is up but not healthy."
+      dl_log "result=up-unhealthy"
       dl_log_event "failed-deploy sha=$DL_FULL_SHA prev=${DL_PREV_SHA:-none} rollback=none result=up-unhealthy rc=5"
       return 5
     fi
     dl_err "no image rollback point was recorded, so nothing can be rolled back, and liveness does not answer ($live_reason). SERVICE IS DOWN."
+    dl_log "result=down"
     dl_log_event "failed-deploy sha=$DL_FULL_SHA prev=${DL_PREV_SHA:-none} rollback=none result=down rc=2"
     return 2
   fi
@@ -1161,11 +1216,12 @@ dl_run() {
     rc=5 result=rolled-back-degraded
     dl_err "ROLLED BACK and the old version is UP (liveness $(_dl_liveness_url) answers), but it does not pass $gate_name, which it passed before this deploy. It is running degraded; the reason is above. The rollback ran:"
     dl_rollback_command >&2
-  elif dl_answers_http; then
-    # Not 2xx, but the process answers: up and not ready (still warming, or
-    # failing its own check), which is not a dead service.
+  elif _dl_last_live_answered; then
+    # The last liveness probe got an HTTP status (not 2xx): the process
+    # answers but is not ready or degraded. That is not a dead service, and
+    # the status came from the probe itself, not a second request.
     rc=5 result=rolled-back-not-ready
-    dl_err "ROLLED BACK; the old version's process is UP and answers HTTP, but it did not pass $gate_name in time ($live_reason). It may still be warming up: run the health check again before doing anything by hand. The rollback ran:"
+    dl_err "ROLLED BACK; the process answers but is not ready or degraded: it did not pass $gate_name in time ($live_reason). It may still be warming up: run the health check again before doing anything by hand. The rollback ran:"
     dl_rollback_command >&2
   else
     rc=2 result=down
@@ -1174,6 +1230,7 @@ dl_run() {
     dl_err "Run this by hand, then check $(_dl_liveness_url):"
     dl_rollback_command >&2
   fi
+  dl_log "result=$result"
   dl_log_event "failed-deploy sha=$DL_FULL_SHA prev=${DL_PREV_SHA:-none} images=$DL_PRE_TAG judged-by=$DL_ROLLBACK_GATE${DL_ROLLBACK_EXTRA:+/extra=$DL_ROLLBACK_EXTRA} result=$result rc=$rc"
   DL_PHASE=""
   _dl_restore_traps
