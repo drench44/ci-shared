@@ -1464,5 +1464,110 @@ OUT=$({
 [[ -e "$WF" ]] && ok || fail "with a longer window configured the 503 should be noted as warming"
 teardown
 
+# ---- warm-up test review (gaps) ----------------------------------------------
+
+setup "remote health mode: the status probe runs over ssh with the URL quoted, and a 503 is up-not-ready"
+printf 'fail\n' >"$STUB_STATE/health_pre"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+echo 'http 503 starting' >"$STUB_STATE/live"
+run_deploy DL_REMOTE=box DL_HEALTH_FROM=remote DL_LIVENESS_URL='http://box/a\&b/live' DL_HEALTH_TIMEOUT=0 DL_TAG_PUSH=0
+assert_eq "$RC" 5 "$OUT"
+assert_contains "$OUT" "result=rolled-back-not-ready"
+assert_not_contains "$OUT" "SERVICE IS DOWN"
+assert_contains "$CALLS" "ssh box curl -sS -o /dev/null -w"
+# the remote shell got the URL as ONE argument, & intact
+assert_contains "$CALLS" "curl -sS -o /dev/null -w %{http_code} --max-time 10 http://box/a&b/live"
+teardown
+
+setup "warm-up: a rollback whose process answers 503 forever stops at the warm-up limit, exit 5, labelled"
+printf 'fail\n' >"$STUB_STATE/health_pre"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+echo 'http 503 starting' >"$STUB_STATE/live"
+t0=$SECONDS
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=1 DL_TAG_PUSH=0
+(( SECONDS - t0 < 10 )) && ok || fail "the rollback wait was not bounded by the warm-up limit"
+assert_eq "$RC" 5 "$OUT"
+assert_contains "$OUT" "not healthy after 1s (warm-up window)"
+assert_contains "$OUT" "result=rolled-back-not-ready"
+teardown
+
+setup "last probe wins: 503, 503, then nothing answers is DOWN (no stale 503 left behind)"
+printf 'fail\n' >"$STUB_STATE/health_pre"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+printf '%s\n' 'http 503 starting' 'http 503 starting' 'fail' >"$STUB_STATE/live"
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=5 DL_TAG_PUSH=0
+assert_eq "$RC" 2 "$OUT"
+assert_contains "$OUT" "SERVICE IS DOWN"
+assert_contains "$OUT" "result=down"
+teardown
+
+setup "warm-up: warming, then a plain failure, fails at the plain limit, not the warm-up one"
+printf '%s\n' 'ok {"ok":false,"warming":true}' 'ok {"ok":false,"warming":true}' \
+  'ok {"ok":false,"warming":true}' 'ok {"ok":false}' >"$STUB_STATE/health"
+t0=$SECONDS
+run_deploy DL_HEALTH_TIMEOUT=2 DL_HEALTH_WARMUP_TIMEOUT=30 "DL_HEALTH_WARMING='.warming == true'" DL_TAG_PUSH=0
+(( SECONDS - t0 < 15 )) && ok || fail "a plain failure waited out the 30 s warm-up window (the warm flag was not reset)"
+assert_contains "$OUT" "warm-up window applies"
+assert_contains "$OUT" "not healthy after 2s ("
+assert_not_contains "$OUT" "after 2s (warm-up window)"
+teardown
+
+setup "warm-up: the rollback's JSON health gate waits out a warming old version"
+# the deploy fails plainly; the old version (which passed the full gate) says warming, then is healthy
+printf '%s\n' 'ok {"ok":false}' 'ok {"ok":false,"warming":true}' 'ok {"ok":false,"warming":true}' \
+  'ok {"ok":false,"warming":true}' 'ok {"ok":true}' >"$STUB_STATE/health"
+run_deploy DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=5 "DL_HEALTH_WARMING='.warming == true'" DL_TAG_PUSH=0
+assert_eq "$RC" 1 "$OUT"
+assert_contains "$OUT" "judging the rollback by the full health gate"
+assert_contains "$OUT" "rolled back, and the old version passes the full health gate"
+assert_not_contains "$OUT" "SERVICE IS DOWN"
+teardown
+
+for body in 'ok {"feed":"just a string"}' 'ok {"ok":false,"feed":null}'; do
+  setup "warm-up: a predicate that errors on a real body ($body) does not stretch or crash"
+  echo "$body" >"$STUB_STATE/health"
+  t0=$SECONDS
+  run_deploy DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=30 "DL_HEALTH_WARMING='.feed.status == \"waiting\"'" DL_TAG_PUSH=0
+  (( SECONDS - t0 < 15 )) && ok || fail "stretched on a predicate error"
+  assert_contains "$OUT" "not healthy after 0s"
+  assert_not_contains "$OUT" "warm-up window"
+  assert_not_contains "$OUT" "jq: error"
+  teardown
+done
+
+setup "warm-up: an empty body and an HTML 503 body do not stretch"
+for body in 'ok ' 'http 503 <html><body>Service Unavailable</body></html>'; do
+  echo "$body" >"$STUB_STATE/health"
+  t0=$SECONDS
+  run_deploy DL_HEALTH_TIMEOUT=0 DL_HEALTH_WARMUP_TIMEOUT=30 "DL_HEALTH_WARMING='.warming == true'" DL_TAG_PUSH=0
+  (( SECONDS - t0 < 15 )) && ok || fail "stretched on body '$body'"
+  assert_not_contains "$OUT" "warm-up window"
+done
+teardown
+
+setup "warm-up: a warm-up limit equal to or below the plain one never stretches the health path"
+echo 'ok {"ok":false,"warming":true}' >"$STUB_STATE/health"
+run_deploy DL_HEALTH_TIMEOUT=1 DL_HEALTH_WARMUP_TIMEOUT=1 "DL_HEALTH_WARMING='.warming == true'" DL_TAG_PUSH=0
+assert_contains "$OUT" "not healthy after 1s ("
+assert_not_contains "$OUT" "warm-up window"
+run_deploy DL_HEALTH_TIMEOUT=2 DL_HEALTH_WARMUP_TIMEOUT=1 "DL_HEALTH_WARMING='.warming == true'" DL_TAG_PUSH=0
+assert_contains "$OUT" "not healthy after 2s ("
+assert_not_contains "$OUT" "warm-up window"
+teardown
+
+setup "validation: DL_LIVENESS_WARMING_CODES must be 3-digit codes (empty means the default 503)"
+for v in '503,' '5xx' '50' '5030' ',503' 'abc'; do
+  run_deploy "DL_LIVENESS_WARMING_CODES='$v'"
+  assert_eq "$RC" 3 "(value '$v') $OUT"
+  assert_contains "$OUT" "DL_LIVENESS_WARMING_CODES must be HTTP status codes"
+done
+run_deploy DL_LIVENESS_WARMING_CODES= DL_TAG_PUSH=0
+assert_eq "$RC" 0 "(empty is the default, not an error) $OUT"
+for v in '503' '503 504' '503,504' '503, 504'; do
+  run_deploy "DL_LIVENESS_WARMING_CODES='$v'" DL_TAG_PUSH=0
+  assert_eq "$RC" 0 "(value '$v') $OUT"
+done
+teardown
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

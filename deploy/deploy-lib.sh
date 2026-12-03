@@ -133,6 +133,8 @@ DL_LIB_VERSION="2.3.0"
 #                       up, which stretch the deadline like DL_HEALTH_WARMING.
 #                       Default 503. A 404, 500, 502 or a squatter on the port
 #                       never stretches it. Needs DL_HEALTH_WARMUP_TIMEOUT.
+#                       Empty means the default; anything else must be 3-digit
+#                       codes, so a trailing comma or "5xx" exits 3.
 #   DL_HEALTH_INTERVAL  seconds between polls. Default 5.
 #   DL_REQUIRE_FILES    files (relative to DL_COMPOSE_DIR) that must exist and be
 #                       non-empty on the box before restarting, e.g. ".env config.json".
@@ -873,7 +875,7 @@ dl_wait_healthy() {
   local timeout="${DL_HEALTH_TIMEOUT:-120}" interval="${DL_HEALTH_INTERVAL:-5}"
   local settle="${DL_HEALTH_SETTLE:-10}" warmup="${DL_HEALTH_WARMUP_TIMEOUT:-}"
   [[ -n "$warmup" ]] || warmup=$timeout
-  local start=$SECONDS reason tries=0 limit warmf rc=0 stretched="" why
+  local start=$SECONDS reason tries=0 limit label="" warmf rc=0 stretched="" why
   warmf=$(mktemp "${TMPDIR:-/tmp}/dl-warm.XXXXXX") || warmf=""
   if [[ -z "$warmf" ]] && (( warmup > timeout )); then
     dl_warn "could not create a temp file, so the warm-up window is disabled for this check (plain ${timeout}s)"
@@ -896,16 +898,16 @@ dl_wait_healthy() {
     fi
     # The last failed probe says whether the app is warming up (a longer
     # allowance) or failing (the plain one).
-    limit=$timeout
+    limit=$timeout label=""
     if [[ -n "$warmf" && -e "$warmf" ]] && (( warmup > timeout )); then
-      limit=$warmup
+      limit=$warmup label=" (warm-up window)"
       if [[ -z "$stretched" ]]; then
         stretched=1; why=$(cat "$warmf" 2>/dev/null)
         dl_log "warm-up window applies (${why:-warming}): waiting up to ${warmup}s instead of ${timeout}s"
       fi
     fi
     if (( SECONDS - start >= limit )); then
-      dl_err "not healthy after ${limit}s${stretched:+ (warm-up window)} ($tries checks). Last: $reason"
+      dl_err "not healthy after ${limit}s${label} ($tries checks). Last: $reason"
       rc=1
       break
     fi
