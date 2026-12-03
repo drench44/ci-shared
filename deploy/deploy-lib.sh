@@ -53,6 +53,9 @@ DL_LIB_VERSION="2.3.0"
 #   nothing answers HTTP at all after the rollback. A process that answers
 #   with a non-2xx status (a 503 while it warms up) is up: exit 5, with the
 #   command to re-check it, never "down".
+#   (2026-09-23: the first real family-hub deploy rolled back a hub with no
+#   deploy record, judged it by the new gate it could never pass, waited
+#   330 s and printed SERVICE IS DOWN while the wall was up and serving.)
 #
 # Warm-up. A fixed health window cannot fit a service whose first answer
 # waits on an outside feed: the deploy, and the rollback judged by the same
@@ -62,12 +65,10 @@ DL_LIB_VERSION="2.3.0"
 # the JSON, or, for a liveness probe, the process answers HTTP with a status
 # the service names in DL_LIVENESS_WARMING_CODES, default 503), the deadline
 # stretches to DL_HEALTH_WARMUP_TIMEOUT, and only when that is set above
-# DL_HEALTH_TIMEOUT. A probe that fails any other way (connection refused, a timeout, a JSON gate failing
-# while the app does not claim to be warming) keeps the plain
-# DL_HEALTH_TIMEOUT. The stretch applies to the deploy and to the rollback.
-#   (2026-09-23: the first real family-hub deploy rolled back a hub with no
-#   deploy record, judged it by the new gate it could never pass, waited
-#   330 s and printed SERVICE IS DOWN while the wall was up and serving.)
+# DL_HEALTH_TIMEOUT. A probe that fails any other way (connection refused,
+# a timeout, a JSON gate failing while the app does not claim to be warming)
+# keeps the plain DL_HEALTH_TIMEOUT. The stretch applies to the deploy and to
+# the rollback.
 #
 # Exit codes of dl_run:
 #   0  deployed, healthy, tags pushed
@@ -802,10 +803,12 @@ _dl_warmup_configured() {
 # later. Only a status the service names in DL_LIVENESS_WARMING_CODES
 # (default 503), with a warm-up window configured, counts as warming up.
 dl_live_once() {
-  local url out code c
+  local url out code="000" c
   url=$(_dl_liveness_url)
   if ! out=$(_dl_fetch "$url"); then
-    code=$(_dl_http_code "$url")
+    # The status is read only when someone uses it (the rollback verdict or
+    # the warm-up stretch); a pre-deploy probe makes no second request.
+    [[ -z "${DL_LIVE_CODE_FILE:-}${DL_WARM_FILE:-}" ]] || code=$(_dl_http_code "$url")
     [[ -z "${DL_LIVE_CODE_FILE:-}" ]] || printf '%s' "$code" >"$DL_LIVE_CODE_FILE"
     if [[ "$code" != 000 ]]; then
       out="$out (HTTP $code: the process answers but is not ready)"
@@ -1163,7 +1166,10 @@ dl_run() {
   fi
 
   DL_PHASE=rolling-back
-  DL_LIVE_CODE_FILE=$(mktemp "${TMPDIR:-/tmp}/dl-livecode.XXXXXX") || DL_LIVE_CODE_FILE=""
+  DL_LIVE_CODE_FILE=$(mktemp "${TMPDIR:-/tmp}/dl-livecode.XXXXXX") || {
+    DL_LIVE_CODE_FILE=""
+    dl_warn "could not create a temp file, so a rollback whose process answers with a non-2xx status cannot be told from a dead one"
+  }
   export DL_LIVE_CODE_FILE
   dl_git_tag "failed-deploy/$DL_SERVICE/$DL_STAMP-$DL_SHORT_SHA" "$DL_FULL_SHA" \
     "Deploy of $DL_SERVICE at $DL_SHORT_SHA ($DL_STAMP) was unhealthy and rolled back." || true
@@ -1172,11 +1178,22 @@ dl_run() {
   if [[ -z "${DL_PRE:-}" ]]; then
     dl_restore_snapshot || true
     DL_PHASE=""
+    # Probe before the restore below: it unsets the file that holds the status.
+    local live_ok=0
+    live_reason=$(dl_live_once) || live_ok=1
+    local answered=1
+    _dl_last_live_answered && answered=0
     _dl_restore_traps
-    if live_reason=$(dl_live_once); then
+    if [[ $live_ok == 0 ]]; then
       dl_err "no image rollback point was recorded, so nothing was rolled back: the NEW build still runs and failed the gate. It answers liveness ($(_dl_liveness_url)), so it is up but not healthy."
       dl_log "result=up-unhealthy"
       dl_log_event "failed-deploy sha=$DL_FULL_SHA prev=${DL_PREV_SHA:-none} rollback=none result=up-unhealthy rc=5"
+      return 5
+    fi
+    if [[ $answered == 0 ]]; then
+      dl_err "no image rollback point was recorded, so nothing was rolled back: the NEW build still runs. Its process answers but is not ready or degraded ($live_reason). Run the health check again before doing anything by hand."
+      dl_log "result=up-not-ready"
+      dl_log_event "failed-deploy sha=$DL_FULL_SHA prev=${DL_PREV_SHA:-none} rollback=none result=up-not-ready rc=5"
       return 5
     fi
     dl_err "no image rollback point was recorded, so nothing can be rolled back, and liveness does not answer ($live_reason). SERVICE IS DOWN."
@@ -1194,6 +1211,9 @@ dl_run() {
     if live_reason=$(dl_live_once); then
       rc=5 result=rollback-incomplete
       dl_err "the rollback did not complete (above), but something answers liveness ($(_dl_liveness_url)). Finish it by hand:"
+    elif _dl_last_live_answered; then
+      rc=5 result=rollback-incomplete-not-ready
+      dl_err "the rollback did not complete (above), and the process answers but is not ready or degraded ($live_reason). Finish it by hand, then run the health check again:"
     else
       rc=2 result=down
       dl_err "ROLLBACK FAILED and liveness does not answer ($live_reason). SERVICE IS DOWN. Run this by hand, then check $(_dl_liveness_url):"

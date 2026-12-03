@@ -1395,5 +1395,74 @@ assert_contains "$OUT" "warm-up window is disabled"
 teardown
 
 
+setup "failure paths: no rollback point and the new build answers 503: up and not ready (5), never DOWN"
+rm "$STUB_STATE/ps/web"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+echo 'http 503 starting' >"$STUB_STATE/live"
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_TAG_PUSH=0
+assert_eq "$RC" 5 "$OUT"
+assert_contains "$OUT" "process answers but is not ready or degraded"
+assert_contains "$OUT" "result=up-not-ready"
+assert_not_contains "$OUT" "SERVICE IS DOWN"
+teardown
+
+setup "failure paths: no rollback point and nothing answers is still DOWN"
+rm "$STUB_STATE/ps/web"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+echo fail >"$STUB_STATE/live"
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_TAG_PUSH=0
+assert_eq "$RC" 2 "$OUT"
+assert_contains "$OUT" "SERVICE IS DOWN"
+teardown
+
+setup "failure paths: a rollback whose compose fails while the process answers 503 is 5, not DOWN"
+echo 1 >"$STUB_STATE/up_rc_2"
+echo fail >"$STUB_STATE/health"
+echo 'http 503 starting' >"$STUB_STATE/live"
+run_deploy DL_LIVENESS_URL=http://box/live DL_HEALTH_TIMEOUT=0 DL_TAG_PUSH=0
+assert_eq "$RC" 5 "$OUT"
+assert_contains "$OUT" "result=rollback-incomplete-not-ready"
+assert_not_contains "$OUT" "SERVICE IS DOWN"
+teardown
+
+setup "failure paths: when the status file cannot be made the library warns and cannot tell a 503 from dead"
+echo 'ok {"ok":false}' >"$STUB_STATE/health"
+run_deploy DL_HEALTH_TIMEOUT=0 DL_TAG_PUSH=0 TMPDIR=/nonexistent-dir-for-test
+assert_contains "$OUT" "could not create a temp file, so a rollback whose process answers"
+teardown
+
+setup "a failed pre-deploy liveness probe makes no status request (nothing reads it)"
+printf 'fail\n' >"$STUB_STATE/health_pre"
+echo 'http 503 starting' >"$STUB_STATE/live_pre"
+echo 'ok {"ok":true}' >"$STUB_STATE/health"
+run_deploy DL_LIVENESS_URL=http://box/live DL_TAG_PUSH=0
+assert_eq "$RC" 0 "$OUT"
+assert_contains "$OUT" "does not pass the health gate"
+assert_not_contains "$CALLS" "-w "
+teardown
+
+setup "warm-up: a plain 503 with the warm-up window equal to the plain one is not noted as warming"
+echo 'http 503 starting' >"$STUB_STATE/live"
+WF="$T/warmfile"
+OUT=$({
+  PATH="$HERE/stubs:$PATH"
+  source "$LIB"
+  DL_HEALTH_URL=http://box/health DL_LIVENESS_URL=http://box/live
+  DL_HEALTH_TIMEOUT=10 DL_HEALTH_WARMUP_TIMEOUT=10 DL_WARM_FILE="$WF"
+  dl_live_once
+  echo "REASON-DONE"
+} 2>&1)
+assert_contains "$OUT" "HTTP 503"
+[[ ! -e "$WF" ]] && ok || fail "a 503 was noted as warming although no longer window is configured"
+OUT=$({
+  PATH="$HERE/stubs:$PATH"
+  source "$LIB"
+  DL_HEALTH_URL=http://box/health DL_LIVENESS_URL=http://box/live
+  DL_HEALTH_TIMEOUT=10 DL_HEALTH_WARMUP_TIMEOUT=20 DL_WARM_FILE="$WF"
+  dl_live_once
+} 2>&1)
+[[ -e "$WF" ]] && ok || fail "with a longer window configured the 503 should be noted as warming"
+teardown
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
