@@ -10,6 +10,7 @@ deploy script with a real health gate for the homelab services.
 | --- | --- | --- |
 | PR policy | `.github/workflows/pr-policy.yml` (reusable) | Band stated, regression fix has a test, size limit |
 | Main watch | `.github/workflows/main-watch.yml` (reusable) | Issue (emailed) when a commit reaches main without a merged, all-green PR |
+| Delivery numbers | `.github/workflows/delivery-numbers.yml` (reusable) | Weekly: merge time, first-time-green share, expired quarantine entries. One issue while a limit is crossed |
 | Main watch audit | `lib/ci_policy/main_watch_audit.py`, run hourly from a private repo | Issue (emailed) when main-watch never concluded on a push, for example while a self-hosted runner is down |
 | Allowlist | `policy/main-allowlist.json` | The only commits allowed on main without a PR. Read by main watch, the git pre-push hook, and the Claude Code push guard |
 | Git hooks | `git-hooks/dispatch`, `install/install-git-hooks.sh`, `lib/ci_policy/branch_tidy.py` | pre-commit: no em dashes, no secrets. pre-push: no pushes to main/master. post-merge (`git pull`): delete local branches whose PR merged (also `git tidy`; opt out with `git config ci-policy.tidy false`). Chains to each repo's own hooks |
@@ -128,6 +129,67 @@ read from the pushed commit (GitHub allows no expression there), so a push
 that rewrites that workflow file still runs its own version. Nothing inside
 the repo can close that; the audit catches it instead, since any push that
 changes a file under `.github/workflows/` is reported.
+
+## Delivery numbers
+
+Add `examples/delivery-numbers.yml` as `.github/workflows/delivery-numbers.yml`.
+It runs weekly with the workflow token only and measures what a release
+process costs, so slow machinery shows up as a number.
+
+It reads the pull requests merged into the default branch in the last `days`
+days and reports:
+
+1. merges in the window;
+2. median open to merge time in minutes, for all of them and for the ones
+   whose CI was green the first time;
+3. the share that was green the first time: no check run failed or timed out
+   on any commit of the pull request, reruns included. It cannot see commits
+   removed by a force push, and it reads check runs, not commit statuses;
+4. entries in the quarantine file, and how many are past their `expires` date (UTC);
+5. open pull requests right now.
+
+It keeps one issue with the `label` label, titled "Delivery numbers need a
+look". It opens the issue, or comments on the open one, when any of these is
+true, and closes it with a comment when none is:
+
+- the first-time-green median is over `max-median-minutes`;
+- the first-time-green share is under `min-first-green-percent`;
+- the quarantine file has an expired entry;
+- nothing merged in the window while pull requests are open.
+
+A week with no merges and no open pull requests is quiet. The issue, the job
+log and the job summary hold the numbers and the crossed limits only: no
+titles, branches, authors or links. A failed API read, a quarantine path that
+is set but missing, or a malformed quarantine file fails the job. A crossed
+limit does not fail the job; the issue is the signal.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `runs-on` | `'"ubuntu-latest"'` | JSON for runs-on |
+| `ci-policy-ref` | `main` | Ref of this repo to run. Keep it the same as the ref in `uses:` |
+| `days` | `7` | Window length |
+| `max-median-minutes` | `60` | Limit for the first-time-green median |
+| `min-first-green-percent` | `80` | Lowest first-time-green share |
+| `quarantine-file` | empty | Path in the calling repo to a JSON array of objects with `id` and `expires` (`YYYY-MM-DD`). Empty means no list |
+| `label` | `delivery` | Label of the tracking issue, created when missing |
+
+```yaml
+on:
+  schedule:
+    - cron: 17 14 * * 1
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  issues: write
+jobs:
+  numbers:
+    uses: drench44/ci-shared/.github/workflows/delivery-numbers.yml@<full sha> # main @ <short sha>
+    with:
+      ci-policy-ref: <full sha>
+      runs-on: '"ubuntu-latest"'
+```
 
 ## Main watch audit
 
@@ -429,7 +491,7 @@ Callers pin ci-policy itself the same way.
 ## Tests
 
 ```sh
-cd tests && python3 -m unittest discover -s .   # policy, watch, audit, allowlist, workflows, hook checks
+cd tests && python3 -m unittest discover -s .   # policy, watch, audit, delivery numbers, allowlist, workflows, hook checks
 bash tests/deploy/run-tests.sh                  # deploy library (stubbed docker/ssh/curl)
 bash tests/git-hooks/run-tests.sh               # installer, dispatcher, hooks, real git
 ```
