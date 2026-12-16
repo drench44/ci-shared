@@ -140,19 +140,30 @@ It reads the pull requests merged into the default branch in the last `days`
 days and reports:
 
 1. merges in the window;
-2. median open to merge time in minutes, for all of them and for the ones
-   whose CI was green the first time;
+2. median time from the last push to the merge, in minutes, for all of them
+   and for the ones whose CI was green the first time. The clock starts at
+   the newest committed date among the pull request's commits (a rebase or
+   amend restamps it), or at the opening if that is later, so hours spent
+   waiting for a go-ahead before the last update are not counted. The API
+   has no push time, so a commit pushed long after it was made starts the
+   clock early. A commit with no committed date fails the job;
 3. the share that was green the first time: no check run failed or timed out
    on any commit of the pull request, reruns included. It cannot see commits
    removed by a force push, and it reads check runs, not commit statuses;
 4. entries in the quarantine file, and how many are past their `expires` date (UTC);
 5. open pull requests right now.
 
+Release pull requests, whose head branch is exactly `release/YYYYMMDD-HHMMSS`
+(eight digits, a dash, six digits), are left out of every count, merged and
+open alike: a release tool cuts them, so their timing says nothing about how
+long a person's change waits. A pull request whose head branch cannot be read
+is counted.
+
 It keeps one issue with the `label` label, titled "Delivery numbers need a
 look". It opens the issue, or comments on the open one, when any of these is
 true, and closes it with a comment when none is:
 
-- the first-time-green median is over `max-median-minutes`;
+- the first-time-green median, last push to merge, is over `max-median-minutes`;
 - the first-time-green share is under `min-first-green-percent`;
 - the quarantine file has an expired entry;
 - nothing merged in the window while pull requests are open.
@@ -168,7 +179,7 @@ limit does not fail the job; the issue is the signal.
 | `runs-on` | `'"ubuntu-latest"'` | JSON for runs-on |
 | `ci-policy-ref` | `main` | Ref of this repo to run. Keep it the same as the ref in `uses:` |
 | `days` | `7` | Window length |
-| `max-median-minutes` | `60` | Limit for the first-time-green median |
+| `max-median-minutes` | `60` | Limit for the first-time-green median, last push to merge |
 | `min-first-green-percent` | `80` | Lowest first-time-green share |
 | `quarantine-file` | empty | Path in the calling repo to a JSON array of objects with `id` and `expires` (`YYYY-MM-DD`). Empty means no list |
 | `label` | `delivery` | Label of the tracking issue, created when missing |

@@ -1,12 +1,14 @@
-"""Weekly delivery numbers: how long pull requests take to merge, how often CI
-is green the first time, and whether the quarantine list has expired entries.
-One tracking issue stays open while a limit is crossed. Stdlib only."""
+"""Weekly delivery numbers: how long pull requests take to merge after their
+last push, how often CI is green the first time, and whether the quarantine
+list has expired entries. One tracking issue stays open while a limit is
+crossed. Stdlib only."""
 
 from __future__ import annotations
 
 import base64
 import json
 import os
+import re
 import statistics
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -16,6 +18,16 @@ from . import gh
 
 TITLE = "Delivery numbers need a look"
 RED = ("failure", "timed_out")
+# Release pull requests (head branch release/YYYYMMDD-HHMMSS) are cut by a
+# release tool, not written by a person, and are left out of every count.
+RELEASE_BRANCH = re.compile(r"release/[0-9]{8}-[0-9]{6}")
+
+
+def is_release(pr: Dict[str, Any]) -> bool:
+    """True when the pull request's head branch is a release branch. A pull
+    request whose head branch cannot be read is counted, never dropped."""
+    ref = (pr.get("head") or {}).get("ref")
+    return isinstance(ref, str) and RELEASE_BRANCH.fullmatch(ref) is not None
 
 
 def _time(stamp: str) -> datetime:
@@ -43,10 +55,14 @@ def evaluate(prs: List[Dict[str, Any]], open_prs: int,
              quarantine: Optional[List[Dict[str, Any]]], today: date,
              max_median_minutes: float = 60, min_first_green_percent: float = 80) -> Dict[str, Any]:
     """Pure arithmetic. `prs` are the merged pull requests in the window, each
-    with created_at, merged_at (ISO) and first_green (bool). `quarantine` is
-    None when there is no list. Returns the numbers and the crossed limits."""
+    with pushed_at (the last push, see last_push), merged_at (ISO) and
+    first_green (bool). Time to merge runs from the last push, so the hours a
+    finished pull request waits for a person's go-ahead before its last update
+    are not counted. `quarantine` is None when there is no list. Returns the
+    numbers and the crossed limits."""
     def minutes(items):
-        return [(_time(p["merged_at"]) - _time(p["created_at"])).total_seconds() / 60
+        # Never negative: a merge stamped before the last commit (clock skew) counts as zero.
+        return [max(0.0, (_time(p["merged_at"]) - _time(p["pushed_at"])).total_seconds() / 60)
                 for p in items]
     green = [p for p in prs if p["first_green"]]
     expired = [q for q in quarantine or [] if date.fromisoformat(str(q["expires"])) < today]
@@ -59,7 +75,7 @@ def evaluate(prs: List[Dict[str, Any]], open_prs: int,
          "quarantine_entries": len(quarantine or []), "quarantine_expired": len(expired)}
     crossed = []
     if green and n["median_minutes_first_green"] > max_median_minutes:
-        crossed.append(f"Median open to merge for first-time-green pull requests is "
+        crossed.append(f"Median last push to merge for first-time-green pull requests is "
                        f"{n['median_minutes_first_green']} minutes (limit {max_median_minutes:g}).")
     if prs and n["first_green_percent"] < min_first_green_percent:
         crossed.append(f"{n['first_green_percent']}% of merged pull requests were green the "
@@ -77,8 +93,8 @@ def render(n: Dict[str, Any], days: int) -> str:
     def show(value):
         return "n/a" if value is None else str(value)
     rows = [(f"Merges in the last {days} days", n["merges"]),
-            ("Median open to merge, minutes", n["median_minutes"]),
-            ("Median open to merge, first-time-green only, minutes", n["median_minutes_first_green"]),
+            ("Median last push to merge, minutes", n["median_minutes"]),
+            ("Median last push to merge, first-time-green only, minutes", n["median_minutes_first_green"]),
             ("Green the first time", f"{n['first_green']} of {n['merges']} "
                                      f"({show(n['first_green_percent'])}%)"),
             ("Quarantine entries", n["quarantine_entries"]),
@@ -91,16 +107,26 @@ def render(n: Dict[str, Any], days: int) -> str:
 
 # ------------------------------------------------------------ GitHub wrapper
 
-def first_green(api: gh.GitHub, repo: str, number: int) -> bool:
-    """True when no check run failed or timed out on any commit of the PR.
+def first_green(api: gh.GitHub, repo: str, commits: List[Dict[str, Any]]) -> bool:
+    """True when no check run failed or timed out on any of the PR's commits.
     Reruns count (filter=all). It cannot see commits removed by a force push,
     and it reads check runs only, not legacy commit statuses."""
-    for commit in api.paginate(f"/repos/{repo}/pulls/{number}/commits"):
+    for commit in commits:
         runs = api.paginate(f"/repos/{repo}/commits/{commit['sha']}/check-runs",
                             {"filter": "all"}, item_key="check_runs")
         if any(r.get("conclusion") in RED for r in runs):
             return False
     return True
+
+
+def last_push(pr: Dict[str, Any], commits: List[Dict[str, Any]]) -> str:
+    """When the pull request was last updated: the newest committed date of its
+    commits (a rebase or amend restamps it), or when it was opened if that is
+    later. The API has no push time, so a commit made long before it was pushed
+    starts the clock early. A commit without a committed date raises KeyError,
+    which fails the job rather than guessing."""
+    stamps = [c["commit"]["committer"]["date"] for c in commits]
+    return max(stamps + [pr["created_at"]], key=_time)
 
 
 def merged_prs(api: gh.GitHub, repo: str, base: str, since: datetime) -> List[Dict[str, Any]]:
@@ -146,10 +172,15 @@ def run(api: gh.GitHub, repo: str, now: datetime) -> Dict[str, Any]:
     if days < 1:
         raise ValueError("input days: must be at least 1")
     base = api.get(f"/repos/{repo}")["default_branch"]
-    prs = [{"created_at": p["created_at"], "merged_at": p["merged_at"],
-            "first_green": first_green(api, repo, p["number"])}
-           for p in merged_prs(api, repo, base, now - timedelta(days=days))]
-    open_prs = len(api.paginate(f"/repos/{repo}/pulls", {"state": "open"}))
+    prs = []
+    for p in merged_prs(api, repo, base, now - timedelta(days=days)):
+        if is_release(p):
+            continue
+        commits = api.paginate(f"/repos/{repo}/pulls/{p['number']}/commits")
+        prs.append({"pushed_at": last_push(p, commits), "merged_at": p["merged_at"],
+                    "first_green": first_green(api, repo, commits)})
+    open_prs = len([p for p in api.paginate(f"/repos/{repo}/pulls", {"state": "open"})
+                    if not is_release(p)])
     quarantine = None
     path = gh.env_input("quarantine-file").strip().lstrip("/")
     if path:  # A path that is set but missing or malformed fails the job.

@@ -1,9 +1,11 @@
 # Reusable weekly delivery check. Call it on a schedule; see
 # examples/delivery-numbers.yml. It reads the pull requests merged into the
-# default branch in the last `days` days and reports: merges, median open to
-# merge time, the share whose CI was green the first time, expired quarantine
-# entries and open pull requests. It keeps one issue with `label` open while a
-# limit is crossed and closes it when none is. The issue holds numbers only.
+# default branch in the last `days` days and reports: merges, median time from
+# the last push to the merge, the share whose CI was green the first time,
+# expired quarantine entries and open pull requests. Release pull requests
+# (head branch release/YYYYMMDD-HHMMSS) are left out of every count. It keeps
+# one issue with `label` open while a limit is crossed and closes it when none
+# is. The issue holds numbers only.
 # A failed API read fails the job; it is never counted as zero merges.
 name: delivery-numbers
 
@@ -25,7 +27,7 @@ on:
         type: string
         default: "7"
       max-median-minutes:
-        description: Limit for the median open to merge time of first-time-green pull requests.
+        description: Limit for the median last push to merge time of first-time-green pull requests.
         type: string
         default: "60"
       min-first-green-percent:
