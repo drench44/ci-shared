@@ -160,11 +160,41 @@ class WrapperTests(unittest.TestCase):
             return n, env.summary()
 
     def test_green_week_closes_the_open_issue(self):
-        api = FakeGitHub(routes([MERGED, OLD], [{"conclusion": "success"}], issues=[{"number": 5}]))
+        api = FakeGitHub(routes([MERGED, OLD], [{"conclusion": "success"}], issues=[{"number": 5, "title": dn.TITLE}]))
         n, summary = self.run_it(api)
         self.assertEqual((n["merges"], n["first_green"], n["crossed"]), (1, 1, []))
         self.assertIn(("PATCH", "/repos/o/r/issues/5"), [c[:2] for c in api.calls])
         self.assertIn("closed #5", summary)
+
+    def test_an_issue_with_the_label_but_another_title_is_never_touched(self):
+        api = FakeGitHub(routes([MERGED], [{"conclusion": "success"}], issues=[{"number": 5, "title": "Ship the delivery van"}]))
+        _, summary = self.run_it(api)
+        self.assertEqual([c for c in api.calls if c[0] in ("PATCH", "POST")], [])
+        self.assertIn("no issue needed", summary)
+
+    def test_open_drafts_and_pull_requests_into_other_branches_do_not_count(self):
+        r = routes([], [], open_prs=[{"head": {"ref": "x"}, "draft": True}])
+        seen = []
+        inner = r["GET /repos/o/r/pulls"]
+        def list_pulls(params):
+            seen.append(dict(params))
+            return inner(params)
+        r["GET /repos/o/r/pulls"] = list_pulls
+        n, _ = self.run_it(FakeGitHub(r))
+        self.assertEqual((n["open_prs"], n["crossed"]), (0, []))
+        self.assertIn("main", [q.get("base") for q in seen if q.get("state") == "open"])
+
+    def test_a_pull_request_with_250_commits_fails_instead_of_reading_short(self):
+        many = [{"sha": f"{i:040d}", "commit": {"committer": {"date": "2030-01-14T10:00:00Z"}}} for i in range(250)]
+        api = FakeGitHub(routes([MERGED], [{"conclusion": "success"}], commits=many))
+        with self.assertRaisesRegex(gh.GitHubError, "250 or more commits"):
+            self.run_it(api)
+
+    def test_a_limit_that_is_not_a_finite_number_fails(self):
+        for name in ("max-median-minutes", "min-first-green-percent"):
+            for bad in ("nan", "inf", "-inf"):
+                with self.subTest(name=name, bad=bad), self.assertRaisesRegex(ValueError, "finite"):
+                    self.run_it(FakeGitHub(routes([MERGED], [{"conclusion": "success"}])), {name: bad})
 
     def test_a_failed_check_run_opens_an_issue_with_numbers_only(self):
         api = FakeGitHub(routes([MERGED], [{"conclusion": "success"}, {"conclusion": "timed_out"}],

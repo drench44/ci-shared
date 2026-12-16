@@ -151,7 +151,8 @@ days and reports:
    on any commit of the pull request, reruns included. It cannot see commits
    removed by a force push, and it reads check runs, not commit statuses;
 4. entries in the quarantine file, and how many are past their `expires` date (UTC);
-5. open pull requests right now.
+5. open pull requests right now, counting only ready (not draft) ones into the
+   default branch, the same set the merge rows count.
 
 Release pull requests, whose head branch is exactly `release/YYYYMMDD-HHMMSS`
 (eight digits, a dash, six digits), are left out of every count, merged and
@@ -160,7 +161,7 @@ long a person's change waits. A pull request whose head branch cannot be read
 is counted.
 
 It keeps one issue with the `label` label, titled "Delivery numbers need a
-look". It opens the issue, or comments on the open one, when any of these is
+look". An open issue with that label but another title is never touched. It opens the issue, or comments on the open one, when any of these is
 true, and closes it with a comment when none is:
 
 - the first-time-green median, last push to merge, is over `max-median-minutes`;
@@ -171,7 +172,9 @@ true, and closes it with a comment when none is:
 A week with no merges and no open pull requests is quiet. The issue, the job
 log and the job summary hold the numbers and the crossed limits only: no
 titles, branches, authors or links. A failed API read, a quarantine path that
-is set but missing, or a malformed quarantine file fails the job. A crossed
+is set but missing, a malformed quarantine file, a limit that is not a finite
+number, or a merged pull request with 250 or more commits (GitHub lists only
+the first 250, so its last push cannot be read) fails the job. A crossed
 limit does not fail the job; the issue is the signal.
 
 | Input | Default | Meaning |

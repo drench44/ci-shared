@@ -6,6 +6,7 @@ crossed. Stdlib only."""
 from __future__ import annotations
 
 import base64
+import math
 import json
 import os
 import re
@@ -146,8 +147,9 @@ def merged_prs(api: gh.GitHub, repo: str, base: str, since: datetime) -> List[Di
 
 def sync_issue(api: gh.GitHub, repo: str, label: str, body: str, crossed: bool) -> str:
     """Keep one tracking issue: open or comment when a limit is crossed, close when none is."""
+    # Only this job's own issue: a repo may use the same label for other work.
     issues = [i for i in api.paginate(f"/repos/{repo}/issues", {"labels": label, "state": "open"})
-              if "pull_request" not in i]
+              if "pull_request" not in i and i.get("title") == TITLE]
     if not issues and not crossed:
         return "no issue needed"
     if issues:
@@ -167,6 +169,14 @@ def sync_issue(api: gh.GitHub, repo: str, label: str, body: str, crossed: bool) 
     return f"opened #{issue['number']}"
 
 
+def finite_input(name: str, default: str) -> float:
+    """A limit input as a number; nan or inf would turn the limit off, so they fail."""
+    value = float(gh.env_input(name, default))
+    if not math.isfinite(value):
+        raise ValueError(f"input {name}: must be a finite number")
+    return value
+
+
 def run(api: gh.GitHub, repo: str, now: datetime) -> Dict[str, Any]:
     days = gh.env_int("days", 7)
     if days < 1:
@@ -177,10 +187,17 @@ def run(api: gh.GitHub, repo: str, now: datetime) -> Dict[str, Any]:
         if is_release(p):
             continue
         commits = api.paginate(f"/repos/{repo}/pulls/{p['number']}/commits")
+        if len(commits) >= 250:
+            # GitHub lists at most 250 commits of a pull request and gives no
+            # next page past that, so the last push could be missing: fail
+            # instead of reporting a time that is too long.
+            raise gh.GitHubError(f"pull request #{p['number']} has 250 or more commits; "
+                                 "GitHub lists only the first 250, so its last push cannot be read")
         prs.append({"pushed_at": last_push(p, commits), "merged_at": p["merged_at"],
                     "first_green": first_green(api, repo, commits)})
-    open_prs = len([p for p in api.paginate(f"/repos/{repo}/pulls", {"state": "open"})
-                    if not is_release(p)])
+    # The same set the merge rows count: ready pull requests into the default branch.
+    open_prs = len([p for p in api.paginate(f"/repos/{repo}/pulls", {"state": "open", "base": base})
+                    if not is_release(p) and not p.get("draft")])
     quarantine = None
     path = gh.env_input("quarantine-file").strip().lstrip("/")
     if path:  # A path that is set but missing or malformed fails the job.
@@ -189,8 +206,8 @@ def run(api: gh.GitHub, repo: str, now: datetime) -> Dict[str, Any]:
             raise ValueError("quarantine file: not a file")
         quarantine = parse_quarantine(base64.b64decode(blob["content"]).decode("utf-8"))
     n = evaluate(prs, open_prs, quarantine, now.date(),
-                 float(gh.env_input("max-median-minutes", "60")),
-                 float(gh.env_input("min-first-green-percent", "80")))
+                 finite_input("max-median-minutes", "60"),
+                 finite_input("min-first-green-percent", "80"))
     body = render(n, days)
     print(body, flush=True)
     gh.write_summary(f"## Delivery numbers\n\n{body}")
