@@ -1,0 +1,76 @@
+# Reusable weekly delivery check. Call it on a schedule; see
+# examples/delivery-numbers.yml. It reads the pull requests merged into the
+# default branch in the last `days` days and reports: merges, median time from
+# the last push to the merge, the share whose CI was green the first time,
+# expired quarantine entries and open pull requests. Release pull requests
+# (head branch release/YYYYMMDD-HHMMSS) are left out of every count. It keeps
+# one issue with `label` open while a limit is crossed and closes it when none
+# is. The issue holds numbers only.
+# A failed API read fails the job; it is never counted as zero merges.
+name: delivery-numbers
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: >-
+          JSON for runs-on. Private repos: '["self-hosted"]'. Public
+          repos: '"ubuntu-latest"'.
+        type: string
+        default: '"ubuntu-latest"'
+      ci-policy-ref:
+        description: Ref of drench44/ci-shared to run. Keep it the same as the ref in `uses:`.
+        type: string
+        default: main
+      days:
+        description: Length of the window, in days.
+        type: string
+        default: "7"
+      max-median-minutes:
+        description: Limit for the median last push to merge time of first-time-green pull requests.
+        type: string
+        default: "60"
+      min-first-green-percent:
+        description: Lowest share of merged pull requests that must be green the first time.
+        type: string
+        default: "80"
+      quarantine-file:
+        description: >-
+          Path in the calling repo to a JSON array of objects with `id` and
+          `expires` (YYYY-MM-DD). Empty means there is no quarantine list.
+        type: string
+        default: ""
+      label:
+        description: Label of the tracking issue. Created when missing.
+        type: string
+        default: delivery
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  issues: write
+
+jobs:
+  delivery-numbers:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    steps:
+      - name: Check out ci-policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: drench44/ci-shared
+          ref: ${{ inputs.ci-policy-ref }}
+          path: .ci-policy
+          persist-credentials: false
+      - name: Count the delivery numbers
+        env:
+          PYTHONPATH: ${{ github.workspace }}/.ci-policy/lib
+          PYTHONDONTWRITEBYTECODE: "1"
+          INPUT_TOKEN: ${{ github.token }}
+          INPUT_DAYS: ${{ inputs.days }}
+          INPUT_MAX_MEDIAN_MINUTES: ${{ inputs.max-median-minutes }}
+          INPUT_MIN_FIRST_GREEN_PERCENT: ${{ inputs.min-first-green-percent }}
+          INPUT_QUARANTINE_FILE: ${{ inputs.quarantine-file }}
+          INPUT_LABEL: ${{ inputs.label }}
+        run: python3 -m ci_policy.delivery_numbers

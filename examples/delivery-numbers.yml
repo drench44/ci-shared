@@ -1,0 +1,25 @@
+# Copy to .github/workflows/delivery-numbers.yml in a repo.
+name: delivery-numbers
+on:
+  schedule:
+    - cron: 17 14 * * 1   # Mondays
+  workflow_dispatch:
+permissions:
+  contents: read        # the quarantine file
+  pull-requests: read
+  checks: read
+  issues: write         # the one tracking issue
+jobs:
+  numbers:
+    # Pin to a ci-policy commit (full SHA) and pass the same SHA as ci-policy-ref.
+    uses: drench44/ci-shared/.github/workflows/delivery-numbers.yml@<full sha> # main @ <short sha>
+    with:
+      ci-policy-ref: <full sha>
+      # Private repo: your self-hosted runner labels. Public repo: '"ubuntu-latest"'.
+      runs-on: '["self-hosted"]'
+      # Optional, shown with their defaults:
+      # days: "7"
+      # max-median-minutes: "60"
+      # min-first-green-percent: "80"
+      # quarantine-file: ""   # for example path/to/quarantine.json
+      # label: delivery

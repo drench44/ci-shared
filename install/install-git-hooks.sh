@@ -246,7 +246,7 @@ setup_leak_guard() {
   local o
   if ((${#OWNERS[@]})); then
     for o in "${OWNERS[@]}"; do
-      git config --global --get-all ci-policy.privateOwner 2>/dev/null | grep -qxF "$o" \
+      git config --global --get-all ci-policy.privateOwner 2>/dev/null | grep -xF "$o" >/dev/null \
         || run git config --global --add ci-policy.privateOwner "$o"
     done
   fi
@@ -269,11 +269,11 @@ setup_public_scan() {
   local s i n m
   for s in ${SCANNERS[@]+"${SCANNERS[@]}"}; do
     [[ -f "$s" && -x "$s" ]] || die "--public-push-scanner $s is missing or not executable"
-    git config --global --get-all ci-policy.publicPushScanner 2>/dev/null | grep -qxF -- "$s" \
+    git config --global --get-all ci-policy.publicPushScanner 2>/dev/null | grep -xF -- "$s" >/dev/null \
       || run git config --global --add ci-policy.publicPushScanner "$s"
   done
   for i in ${IDENTITIES[@]+"${IDENTITIES[@]}"}; do
-    git config --global --get-all ci-policy.forbiddenIdentity 2>/dev/null | grep -qxF -- "$i" \
+    git config --global --get-all ci-policy.forbiddenIdentity 2>/dev/null | grep -xF -- "$i" >/dev/null \
       || run git config --global --add ci-policy.forbiddenIdentity "$i"
   done
   n=$(git config --global --get-all ci-policy.publicPushScanner 2>/dev/null | grep -c . || true)
@@ -378,7 +378,7 @@ do_check() {
   local kept
   while IFS= read -r kept; do
     [[ -n "$kept" ]] || continue
-    git config --global --get-all ci-policy.forbiddenIdentity 2>/dev/null | grep -qixF -- "$kept" \
+    git config --global --get-all ci-policy.forbiddenIdentity 2>/dev/null | grep -ixF -- "$kept" >/dev/null \
       || say "note: a forbidden identity kept in $PREFIX/public-checks.txt is not in the git config; it is still enforced"
   done < <(sed -n 's/^identity //p' "$PREFIX/public-checks.txt" 2>/dev/null || true)
   local scoped
