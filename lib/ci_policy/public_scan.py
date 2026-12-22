@@ -203,7 +203,10 @@ def already_public(cwd: Optional[str]) -> Tuple[List[str], List[str]]:
         has = leak_guard._dest_tips(name, cwd)
         if has:
             remotes.append(name)
-            tips.extend(has)
+            # An annotated tag as its commit: named itself, the scanner would
+            # read its old message as part of this push.
+            tips.extend(leak_guard._git_out(
+                ["rev-parse", *(f"{s}^{{commit}}" for s in has)], cwd).split())
     return remotes, sorted(set(tips))
 
 

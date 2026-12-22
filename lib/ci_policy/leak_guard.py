@@ -340,7 +340,7 @@ def _dest_tips(dest: str, cwd: Optional[str]) -> List[str]:
     this clone also has), read live; [] when it cannot be read."""
     try:
         p = subprocess.run(["git", "ls-remote", "--heads", "--tags", dest], cwd=cwd,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, errors="replace", timeout=30)
     except (OSError, subprocess.SubprocessError):
         return []
     if p.returncode != 0:

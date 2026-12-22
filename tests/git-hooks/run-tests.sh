@@ -1725,6 +1725,9 @@ main=$(git -C "$R" rev-parse main)
 give() { git -C "$T/ghroot/acme/$1.git" fetch -q "$R" "+HEAD:refs/heads/main"; }
 lcommit a.txt "plain" "theirs"
 give pubup
+git -C "$R" tag -a -m "their release" v-theirs
+theirtag=$(git -C "$R" rev-parse v-theirs)
+git -C "$T/ghroot/acme/pubup.git" fetch -q "$R" "refs/tags/v-theirs:refs/tags/v-theirs"
 printf 'mine\n' >>"$R/a.txt"; git -C "$R" add a.txt; git -C "$R" commit -q --no-verify -m mine
 mine=$(git -C "$R" rev-parse HEAD)
 give pubhush
@@ -1736,6 +1739,8 @@ assert_eq "$(scan_spared)" "$(printf 'origin\npubup')" \
   "(not a private one the list matches, an unlisted or a half-listed one)"
 assert_eq "$(scan_commits)" "$mine" \
   "(what only a private repo or an old local ref has is still scanned)"
+assert_not_contains "$(cat "$FAKE_SCAN_LOG")" "$theirtag" \
+  "(an upstream tag is named by its commit, so its old message is not read)"
 printf 'more\n' >>"$R/a.txt"; git -C "$R" add a.txt; git -C "$R" commit -q --no-verify -m more
 more=$(git -C "$R" rev-parse HEAD)
 push origin "$B"
