@@ -401,11 +401,16 @@ the same user outside `~/workspace`) untouched.
     lower that) refuses the push, and `--check` reports
     it as a problem.
   - `ci-policy.publicPushScannerSkip <owner/name glob>` (repeatable): the
-    extra scanner is given no commits to read, only the name of the branch or
-    tag, when every public destination is a GitHub repo
-    matching one of these, ignoring case (for example a fork of someone
-    else's project whose existing content the scanner would always flag).
-    The identity check and the leak check still run there.
+    extra scanner reads only new work when every public destination is a
+    GitHub repo matching one of these, ignoring case (for example a fork of
+    someone else's project whose existing content the scanner would always
+    flag). Commits that a matching remote of the repo has right now (its tips
+    are read live, and GitHub must confirm it is public) are left out
+    of the range, and those remotes are passed as `--skip-from <remote>`
+    before the range words, so the scanner can also leave out files they
+    already hold unchanged. A scanner used with this setting must accept that
+    option. With no matching remote, everything is scanned. The identity check
+    and the leak check still run there.
 
   Once configured, the scanners and identities are also kept in
   `~/.config/ci-policy/public-checks.txt` (mode 600, kept by a reinstall),

@@ -1432,6 +1432,13 @@ EOF
   rm -f "$FAKE_SCAN_LOG" "$FAKE_SCAN_LOG.all" "$FAKE_SCAN_LOG.refs"
   unset FAKE_SCAN_EXIT FAKE_SCAN_SLEEP CI_POLICY_SCANNER_TIMEOUT GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 }
+# What the fake scanner was asked to read: the --skip-from names, one a line,
+# and the commits git finds in the range words.
+scan_spared() { awk '$0 == "--skip-from" { getline; print }' "$FAKE_SCAN_LOG"; }
+scan_commits() {
+  # shellcheck disable=SC2046  # the words are the arguments
+  git -C "$R" rev-list $(awk 'NR < 3 { next } $0 == "--skip-from" { getline; next } { print }' "$FAKE_SCAN_LOG")
+}
 # icommit FILE VAR=VALUE...: a commit on branch $B (w-<file>) with those
 # identity variables set for that one commit only.
 icommit() {
@@ -1659,23 +1666,23 @@ push origin w-case
 assert_eq "$RC" 1 "$OUT"
 teardown
 
-scan_setup "public scan: the skip list spares only destinations that all match it"
+scan_setup "public scan: the skip list spares only what is already public, never new work"
 git config --global --add ci-policy.publicPushScanner "$T/bin/scanner"
 git config --global --add ci-policy.forbiddenIdentity "jane.doe@example.org"
 git config --global --add ci-policy.publicPushScannerSkip "ACME/pub*"
 lcommit a.txt "plain" "plain"
 push origin "$B"
 assert_eq "$RC" 0 "(a skipped destination: $OUT)"
-assert_contains "$OUT" "publicPushScanner skipped"
+assert_contains "$OUT" "scanning only what is not on origin yet"
 tip=$(git -C "$R" rev-parse HEAD)
-assert_eq "$(tr '\n' ' ' <"$FAKE_SCAN_LOG")" "--push $(cd "$R" && pwd -P) $tip --not $tip " \
-  "(asked about no commit, only the name)"
+assert_eq "$(scan_spared)" "origin"
+assert_eq "$(scan_commits)" "$tip" "(the new commit is scanned)"
 assert_eq "$(cat "$FAKE_SCAN_LOG.refs")" "refs/heads/$B"
 git -C "$R" tag -a -m "a tag" v-skip
 push origin v-skip
 assert_eq "$RC" 0 "(a tag: $OUT)"
-assert_eq "$(tr '\n' ' ' <"$FAKE_SCAN_LOG")" "--push $(cd "$R" && pwd -P) $tip --not $tip " \
-  "(the commit, not the tag object, whose text is content)"
+assert_contains "$(cat "$FAKE_SCAN_LOG")" "$(git -C "$R" rev-parse v-skip)" \
+  "(the tag object, so its message is read too)"
 export FAKE_SCAN_EXIT=1
 push origin "$B:refs/heads/other-name"
 assert_eq "$RC" 1 "(a refused name is refused there too: $OUT)"
@@ -1698,7 +1705,64 @@ export FAKE_NOW_PUBLIC="pubapp other" FAKE_SCAN_EXIT=1
 push origin "$B"
 assert_eq "$RC" 1 "(a second public destination off the list is scanned: $OUT)"
 assert_contains "$OUT" "refused this push"
+assert_not_contains "$(cat "$FAKE_SCAN_LOG")" "--skip-from"
 unset FAKE_SCAN_EXIT FAKE_NOW_PUBLIC
+teardown
+
+scan_setup "public scan: only a listed remote GitHub confirms public vouches, for what it has now"
+git config --global --add ci-policy.publicPushScanner "$T/bin/scanner"
+git config --global --add ci-policy.publicPushScannerSkip "acme/pub*"
+export FAKE_NOW_PUBLIC="pubapp pubup" FAKE_SSH_ROOT="$T/ghroot"
+for n in pubup pubhush; do
+  git init -q --bare "$T/ghroot/acme/$n.git"
+  git -C "$R" remote add "$n" "git@github.com:acme/$n.git"
+done
+git -C "$R" remote add unlisted "git@github.com:someone/else.git"
+git -C "$R" remote add mixed "git@github.com:acme/pubup.git"
+git -C "$R" remote set-url --add mixed "git@github.com:someone/else.git"
+main=$(git -C "$R" rev-parse main)
+# give REPO: put the current commit on that fake GitHub repo's main.
+give() { git -C "$T/ghroot/acme/$1.git" fetch -q "$R" "+HEAD:refs/heads/main"; }
+lcommit a.txt "plain" "theirs"
+give pubup
+printf 'mine\n' >>"$R/a.txt"; git -C "$R" add a.txt; git -C "$R" commit -q --no-verify -m mine
+mine=$(git -C "$R" rev-parse HEAD)
+give pubhush
+git -C "$R" update-ref refs/remotes/pubup/stale "$mine"
+git -C "$R" update-ref refs/remotes/origin/stale "$mine"
+push origin "$B"
+assert_eq "$RC" 0 "$OUT"
+assert_eq "$(scan_spared)" "$(printf 'origin\npubup')" \
+  "(not a private one the list matches, an unlisted or a half-listed one)"
+assert_eq "$(scan_commits)" "$mine" \
+  "(what only a private repo or an old local ref has is still scanned)"
+printf 'more\n' >>"$R/a.txt"; git -C "$R" add a.txt; git -C "$R" commit -q --no-verify -m more
+more=$(git -C "$R" rev-parse HEAD)
+push origin "$B"
+assert_eq "$(scan_commits)" "$more" "(an update: only the new commit)"
+printf 'upstream\n' >>"$R/a.txt"; git -C "$R" add a.txt; git -C "$R" commit -q --no-verify -m upstream
+give pubup
+push origin "$B"
+assert_eq "$RC" 0 "$OUT"
+assert_eq "$(scan_commits)" "" "(nothing new: no commit to read)"
+assert_eq "$(tail -n 1 "$FAKE_SCAN_LOG.refs")" "refs/heads/$B" "(but the name is still checked)"
+git -C "$R" switch -q -C w-offline main
+printf 'x\n' >"$R/off.txt"; git -C "$R" add off.txt; git -C "$R" commit -q --no-verify -m offline
+export FAKE_GH_FAIL=1
+push origin w-offline
+assert_eq "$RC" 0 "$OUT"
+assert_contains "$OUT" "scanning everything" "(GitHub cannot be asked)"
+assert_eq "$(scan_spared)" "" "(so no remote vouches)"
+assert_contains "$(scan_commits)" "$main" "(and the old commits are read too)"
+unset FAKE_GH_FAIL
+git -C "$R" config core.sshCommand "$T/bin/ssh"
+git -C "$R" switch -q -C w-ssh main
+printf 'y\n' >"$R/ssh.txt"; git -C "$R" add ssh.txt; git -C "$R" commit -q --no-verify -m ssh
+push origin w-ssh
+assert_eq "$RC" 0 "$OUT"
+assert_contains "$OUT" "fake scanner: called"
+assert_eq "$(scan_spared)" "" "(another ssh command may reach anywhere: nothing is spared)"
+unset FAKE_NOW_PUBLIC FAKE_SSH_ROOT
 teardown
 
 setup "public scan: on without a private owner configured"
