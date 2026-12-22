@@ -18,14 +18,17 @@ lives in, or can be switched off by, the repo being pushed:
           <path> --push <repo top level> <rev-list words...>
       where the words name exactly the commits that ref brings (the same
       range the leak check reads, for example "<old>..<new>", or
-      "<new> --not --remotes=origin"). Exit 0 passes; anything else refuses
+      "<new> --not --remotes=origin"), with the ref's name on the destination
+      in the environment as CI_POLICY_PUSHED_REF (for example
+      refs/heads/fix/login): a branch name is published too. Exit 0 passes; anything else refuses
       the push. A configured scanner that is missing, not executable, not an
       absolute path, or that times out refuses the push too (fail closed).
 
   ci-policy.publicPushScannerSkip <owner/name glob>   (repeatable)
-      Destinations the extra scanner is not run for, matched without regard
-      to case, for example "someone-else/*" for an upstream whose content is
-      not this machine's to police. The scanner is skipped only when EVERY
+      Destinations whose content the extra scanner does not read (it is still
+      run, with a range that names no commit, so it can check the name of the
+      branch or tag), matched without regard to case, for example "someone-else/*" for an upstream whose content is
+      not this machine's to police. The content is skipped only when EVERY
       destination still counted as public is a GitHub repo matching one of
       these. The identity check still runs there.
 
@@ -208,7 +211,8 @@ def _matches(value: str, forbidden: Sequence[str]) -> Optional[str]:
     return next((f for f in forbidden if f.lower() in low), None)
 
 
-def run_scanner(scanner: str, root: str, words: Sequence[str]) -> Optional[str]:
+def run_scanner(scanner: str, root: str, words: Sequence[str],
+                remote_ref: str = "") -> Optional[str]:
     """Run one configured scanner. Returns why it refused, or None."""
     if not os.path.isabs(scanner):
         return (f"{SCANNER_KEY} is {scanner!r}, which is not an absolute path (a relative "
@@ -218,6 +222,7 @@ def run_scanner(scanner: str, root: str, words: Sequence[str]) -> Optional[str]:
     try:
         p = subprocess.run([scanner, "--push", root, *words], cwd=root,
                            stdin=subprocess.DEVNULL, stdout=sys.stderr.fileno(),
+                           env={**os.environ, "CI_POLICY_PUSHED_REF": remote_ref},
                            timeout=scanner_timeout())
     except subprocess.TimeoutExpired:
         return f"{scanner} did not finish in {scanner_timeout()} s"
@@ -242,10 +247,10 @@ def check_push(targets: Sequence[Tuple[Optional[str], bool]], remote: str,
         still_open = leak_guard.open_targets(targets, leak_guard.load_visibility())
         if not still_open:
             return True, []                        # every destination is private
-        if scans and scanner_skipped(still_open):
-            print(f"ci-policy pre-push: {SCANNER_KEY} skipped: every destination is on "
-                  f"{SKIP_KEY}", file=sys.stderr)
-            scans = []
+        name_only = bool(scans) and scanner_skipped(still_open)
+        if name_only:
+            print(f"ci-policy pre-push: {SCANNER_KEY} skipped, except for the branch or tag "
+                  f"name: every destination is on {SKIP_KEY}", file=sys.stderr)
     except ConfigError as e:
         return False, [f"cannot tell which public push checks are on: {e}"]
     if not scans and not forbidden:
@@ -272,8 +277,11 @@ def check_push(targets: Sequence[Tuple[Optional[str], bool]], remote: str,
                 if hit:
                     found.append(f"tag {remote_ref!r} (tagger or message) matches "
                                  f"{IDENTITY_KEY} {hit!r}")
+        if name_only:                              # no commit: only the ref's name is new
+            tip = leak_guard._git_out(["rev-parse", "--verify", f"{local_sha}^{{}}"], cwd).strip()
+            words = [tip, "--not", tip]
         for scanner in scans:
-            why = run_scanner(scanner, root, words)
+            why = run_scanner(scanner, root, words, remote_ref)
             if why:
                 found.append(f"{remote_ref}: {why}")
     if not found:

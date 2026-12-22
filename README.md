@@ -393,14 +393,16 @@ the same user outside `~/workspace`) untouched.
     `<path> --push <repo top level> <rev-list words...>`, where the words name
     exactly the commits that ref brings, the same range the leak check reads
     (`<old>..<new>`, `<new> --not --remotes=origin`, or `<new> --not <tips>`
-    read live from the destination). Its stdin is empty and its output goes
-    to the terminal. Exit 0 passes; any other exit refuses the push. It fails
+    read live from the destination). The name the ref gets there is in the
+    environment as `CI_POLICY_PUSHED_REF`, so a scanner can check branch and
+    tag names too. Its stdin is empty and its output goes to the terminal. Exit 0 passes; any other exit refuses the push. It fails
     closed: a scanner that is missing, not executable, not an absolute path,
     or still running after 15 minutes (`CI_POLICY_SCANNER_TIMEOUT` may only
     lower that) refuses the push, and `--check` reports
     it as a problem.
   - `ci-policy.publicPushScannerSkip <owner/name glob>` (repeatable): the
-    extra scanner is not run when every public destination is a GitHub repo
+    extra scanner is given no commits to read, only the name of the branch or
+    tag, when every public destination is a GitHub repo
     matching one of these, ignoring case (for example a fork of someone
     else's project whose existing content the scanner would always flag).
     The identity check and the leak check still run there.
