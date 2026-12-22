@@ -173,14 +173,26 @@ def confirmed_private(repo: str, vis: Dict[str, str]) -> bool:
     age = _vis_age()
     if age is not None and age <= PRIVATE_FRESH and vis.get(repo.lower()) == "PRIVATE":
         return True
+    return _ask_private(repo) == "true"
+
+
+def confirmed_public(repo: str) -> bool:
+    """Is ``repo`` public right now? Only GitHub's live answer says so; any
+    error or doubt is "no". Not the opposite of confirmed_private: when GitHub
+    cannot be asked, both are "no"."""
+    return _ask_private(repo) == "false"
+
+
+def _ask_private(repo: str) -> str:
+    """GitHub's own "private" answer, "true" or "false"; "" when unknown."""
     if not shutil.which("gh"):
-        return False
+        return ""
     try:
         p = subprocess.run(["gh", "api", f"repos/{repo}", "--jq", ".private"],
                            capture_output=True, text=True, timeout=GH_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
-        return False
-    return p.returncode == 0 and p.stdout.strip() == "true"
+        return ""
+    return p.stdout.strip() if p.returncode == 0 else ""
 
 
 def _write_private(path: str, text: str) -> None:
@@ -328,7 +340,7 @@ def _dest_tips(dest: str, cwd: Optional[str]) -> List[str]:
     this clone also has), read live; [] when it cannot be read."""
     try:
         p = subprocess.run(["git", "ls-remote", "--heads", "--tags", dest], cwd=cwd,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, errors="replace", timeout=30)
     except (OSError, subprocess.SubprocessError):
         return []
     if p.returncode != 0:

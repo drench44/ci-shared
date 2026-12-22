@@ -25,12 +25,17 @@ lives in, or can be switched off by, the repo being pushed:
       absolute path, or that times out refuses the push too (fail closed).
 
   ci-policy.publicPushScannerSkip <owner/name glob>   (repeatable)
-      Destinations whose content the extra scanner does not read (it is still
-      run, with a range that names no commit, so it can check the name of the
-      branch or tag), matched without regard to case, for example "someone-else/*" for an upstream whose content is
-      not this machine's to police. The content is skipped only when EVERY
-      destination still counted as public is a GitHub repo matching one of
-      these. The identity check still runs there.
+      Destinations where what is ALREADY public is not this machine's to
+      police, matched without regard to case, for example "someone-else/*"
+      for an upstream. Only the old content is spared, never new work: when
+      EVERY destination still counted as public is a GitHub repo matching one
+      of these, the range leaves out commits that a matching remote of the
+      repo, confirmed public, has right now, and the scanner is told those
+      remotes, as
+          <path> --push <repo top level> --skip-from <remote>... <rev-list words...>
+      so it can leave out files they already hold unchanged. With no matching
+      remote nothing is left out. (Until 2026-12-22 all content was skipped,
+      so a leak in new work on a fork was never seen.)
 
 Once either is configured, its values are also kept in
 ~/.config/ci-policy/public-checks.txt (mode 600), the way the leak check keeps
@@ -48,6 +53,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 import subprocess
 import sys
 from typing import List, Optional, Sequence, Tuple
@@ -176,6 +182,42 @@ def scanner_skipped(still_open: Sequence[Tuple[Optional[str], bool]]) -> bool:
         for repo, is_github in still_open)
 
 
+def already_public(cwd: Optional[str]) -> Tuple[List[str], List[str]]:
+    """(remotes, commits) whose content is public already, on repos the skip
+    list names. A remote counts only when every URL it fetches from provably
+    is a GitHub repo on the list that GitHub says, now, is public. Its commits
+    are its branch and tag tips read live: the local tracking refs may hold
+    what was fetched from another address before, so they prove nothing."""
+    from ci_policy import local_hooks              # it imports this module
+    override = local_hooks.ssh_overridden(cwd)
+    remotes: List[str] = []
+    tips: List[str] = []
+    for name in leak_guard._git_out(["remote"], cwd).split("\n"):
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name) or ".." in name:
+            continue                               # no name a scanner could misread
+        found = [local_hooks.url_repo(u, override) for u in local_hooks.fetch_urls(name, cwd)]
+        targets = [(repo, reaches) for repo, _is_github, reaches in found]
+        if not scanner_skipped(targets) or not all(
+                leak_guard.confirmed_public(repo) for repo, _ in targets if repo):
+            continue
+        has = leak_guard._dest_tips(name, cwd)
+        if has:
+            remotes.append(name)
+            # An annotated tag as its commit: named itself, the scanner would
+            # read its old message as part of this push.
+            tips.extend(leak_guard._git_out(
+                ["rev-parse", *(f"{s}^{{commit}}" for s in has)], cwd).split())
+    return remotes, sorted(set(tips))
+
+
+def new_work_words(words: Sequence[str], local_sha: str, tips: Sequence[str]) -> List[str]:
+    """The pushed commits that none of the tips reach. An "<old>..<new>" range
+    is kept, since the destination itself said it has <old>; a range that
+    leaves out tracking refs is replaced by one that trusts only the tips."""
+    base = list(words) if ".." in words[0] else [local_sha]
+    return [*base, "--not", *tips] if tips else base
+
+
 def repo_root(cwd: Optional[str]) -> str:
     """The work tree top level, or the git dir of a bare repo."""
     for args in (["rev-parse", "--show-toplevel"], ["rev-parse", "--absolute-git-dir"]):
@@ -212,7 +254,7 @@ def _matches(value: str, forbidden: Sequence[str]) -> Optional[str]:
 
 
 def run_scanner(scanner: str, root: str, words: Sequence[str],
-                remote_ref: str = "") -> Optional[str]:
+                remote_ref: str = "", skip_from: Sequence[str] = ()) -> Optional[str]:
     """Run one configured scanner. Returns why it refused, or None."""
     if not os.path.isabs(scanner):
         return (f"{SCANNER_KEY} is {scanner!r}, which is not an absolute path (a relative "
@@ -220,7 +262,8 @@ def run_scanner(scanner: str, root: str, words: Sequence[str],
     if not os.path.isfile(scanner) or not os.access(scanner, os.X_OK):
         return f"{SCANNER_KEY} {scanner} is missing or not executable"
     try:
-        p = subprocess.run([scanner, "--push", root, *words], cwd=root,
+        spared = [w for r in skip_from for w in ("--skip-from", r)]
+        p = subprocess.run([scanner, "--push", root, *spared, *words], cwd=root,
                            stdin=subprocess.DEVNULL, stdout=sys.stderr.fileno(),
                            env={**os.environ, "CI_POLICY_PUSHED_REF": remote_ref},
                            timeout=scanner_timeout())
@@ -247,10 +290,17 @@ def check_push(targets: Sequence[Tuple[Optional[str], bool]], remote: str,
         still_open = leak_guard.open_targets(targets, leak_guard.load_visibility())
         if not still_open:
             return True, []                        # every destination is private
-        name_only = bool(scans) and scanner_skipped(still_open)
-        if name_only:
-            print(f"ci-policy pre-push: {SCANNER_KEY} skipped, except for the branch or tag "
-                  f"name: every destination is on {SKIP_KEY}", file=sys.stderr)
+        skip_from: List[str] = []
+        tips: List[str] = []
+        spare_old = bool(scans) and scanner_skipped(still_open)
+        if spare_old:
+            skip_from, tips = already_public(cwd)
+            print(f"ci-policy pre-push: every destination is on {SKIP_KEY}: "
+                  + (f"scanning only what is not on {', '.join(skip_from)} yet (if this flags "
+                     "work that is not yours, git fetch those and push again)"
+                     if skip_from else "no remote here is on it and confirmed public, so "
+                     "scanning everything"),
+                  file=sys.stderr)
     except ConfigError as e:
         return False, [f"cannot tell which public push checks are on: {e}"]
     where = ", ".join(r for r, _ in targets if r) or redact(remote) or "this remote"
@@ -275,11 +325,10 @@ def check_push(targets: Sequence[Tuple[Optional[str], bool]], remote: str,
                 if hit:
                     found.append(f"tag {remote_ref!r} (tagger or message) matches "
                                  f"{IDENTITY_KEY} {hit!r}")
-        if name_only:                              # no commit: only the ref's name is new
-            tip = leak_guard._git_out(["rev-parse", "--verify", f"{local_sha}^{{}}"], cwd).strip()
-            words = [tip, "--not", tip]
+        if spare_old:
+            words = new_work_words(words, local_sha, tips)
         for scanner in scans:
-            why = run_scanner(scanner, root, words, remote_ref)
+            why = run_scanner(scanner, root, words, remote_ref, skip_from)
             if why:
                 found.append(f"{remote_ref}: {why}")
     if not found:
