@@ -1422,13 +1422,14 @@ scan_setup() {
 printf '%s\n' "$@" >"$FAKE_SCAN_LOG"
 printf 'call %s\n' "$*" >>"$FAKE_SCAN_LOG.all"
 cat >"$FAKE_SCAN_LOG.stdin"
+printf '%s\n' "${CI_POLICY_PUSHED_REF-unset}" >>"$FAKE_SCAN_LOG.refs"
 [ -n "${FAKE_SCAN_SLEEP:-}" ] && sleep "$FAKE_SCAN_SLEEP"
 echo "fake scanner: called"
 exit "${FAKE_SCAN_EXIT:-0}"
 EOF
   chmod 755 "$T/bin/scanner"
   export FAKE_SCAN_LOG="$T/scan.log"
-  rm -f "$FAKE_SCAN_LOG" "$FAKE_SCAN_LOG.all"
+  rm -f "$FAKE_SCAN_LOG" "$FAKE_SCAN_LOG.all" "$FAKE_SCAN_LOG.refs"
   unset FAKE_SCAN_EXIT FAKE_SCAN_SLEEP CI_POLICY_SCANNER_TIMEOUT GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
 }
 # icommit FILE VAR=VALUE...: a commit on branch $B (w-<file>) with those
@@ -1613,6 +1614,8 @@ git -C "$R" switch -q -c two-b main; echo b >"$R/b2.txt"; git -C "$R" add b2.txt
 push origin two-a two-b
 assert_eq "$RC" 0 "$OUT"
 assert_eq "$(grep -c '^call ' "$FAKE_SCAN_LOG.all")" 2 "(two refs, two scanner calls)"
+assert_eq "$(sort "$FAKE_SCAN_LOG.refs" | tr '\n' ' ')" "refs/heads/two-a refs/heads/two-b " \
+  "(each call is told the name it publishes)"
 push origin :two-a
 assert_eq "$RC" 0 "(deleting a branch: $OUT)"
 assert_eq "$(grep -c '^call ' "$FAKE_SCAN_LOG.all")" 2 "(a deletion brings nothing, so no scanner call)"
@@ -1659,19 +1662,39 @@ teardown
 scan_setup "public scan: the skip list spares only destinations that all match it"
 git config --global --add ci-policy.publicPushScanner "$T/bin/scanner"
 git config --global --add ci-policy.forbiddenIdentity "jane.doe@example.org"
-export FAKE_SCAN_EXIT=1
 git config --global --add ci-policy.publicPushScannerSkip "ACME/pub*"
 lcommit a.txt "plain" "plain"
 push origin "$B"
 assert_eq "$RC" 0 "(a skipped destination: $OUT)"
 assert_contains "$OUT" "publicPushScanner skipped"
+tip=$(git -C "$R" rev-parse HEAD)
+assert_eq "$(tr '\n' ' ' <"$FAKE_SCAN_LOG")" "--push $(cd "$R" && pwd -P) $tip --not $tip " \
+  "(asked about no commit, only the name)"
+assert_eq "$(cat "$FAKE_SCAN_LOG.refs")" "refs/heads/$B"
+git -C "$R" tag -a -m "a tag" v-skip
+push origin v-skip
+assert_eq "$RC" 0 "(a tag: $OUT)"
+assert_eq "$(tr '\n' ' ' <"$FAKE_SCAN_LOG")" "--push $(cd "$R" && pwd -P) $tip --not $tip " \
+  "(the commit, not the tag object, whose text is content)"
+export FAKE_SCAN_EXIT=1
+push origin "$B:refs/heads/other-name"
+assert_eq "$RC" 1 "(a refused name is refused there too: $OUT)"
+assert_contains "$OUT" "refused this push"
+assert_eq "$(tail -n 1 "$FAKE_SCAN_LOG.refs")" "refs/heads/other-name" \
+  "(the name on the destination, not the local one)"
+unset FAKE_SCAN_EXIT
+mv "$T/bin/scanner" "$T/bin/scanner.away"
+push origin "$B:refs/heads/other-name"
+assert_eq "$RC" 1 "(a missing scanner refuses there too: $OUT)"
+assert_contains "$OUT" "missing or not executable"
+mv "$T/bin/scanner.away" "$T/bin/scanner"
 icommit b.txt GIT_AUTHOR_EMAIL=jane.doe@example.org
 push origin "$B"
 assert_eq "$RC" 1 "(the identity check still runs on a skipped destination: $OUT)"
 icommit c.txt
 git -C "$R" remote set-url --add --push origin "git@github.com:acme/other.git"
 git -C "$R" remote set-url --add --push origin "git@github.com:acme/pubapp.git"
-export FAKE_NOW_PUBLIC="pubapp other"
+export FAKE_NOW_PUBLIC="pubapp other" FAKE_SCAN_EXIT=1
 push origin "$B"
 assert_eq "$RC" 1 "(a second public destination off the list is scanned: $OUT)"
 assert_contains "$OUT" "refused this push"

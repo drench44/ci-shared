@@ -794,8 +794,8 @@ def pre_push(remote: str, url: str, lines: Iterable[str], cwd: Optional[str] = N
                   + "\n".join(why), file=sys.stderr)
         else:
             print("ci-policy pre-push: BLOCKED: " + "\n".join(why) + "\n"
-                  "  Fix the commits (git commit --amend --reset-author, or rebase), or push "
-                  "to a private repo.", file=sys.stderr)
+                  "  Fix the commits (git commit --amend --reset-author, or rebase), rename "
+                  "the branch or tag if its name is the problem, or push to a private repo.", file=sys.stderr)
             return 1
     if not updates:
         return 0
