@@ -371,7 +371,11 @@ the same user outside `~/workspace`) untouched.
   `ci-policy.privateOwner` in the global git config plus `owners.txt`, so
   unsetting the git config alone does not turn it off (a reinstall keeps the
   file; `--uninstall` removes it); when either cannot be read, the push is
-  refused. Humans
+  refused. When the shell's `gh` login sees only some repos (`GH_CONFIG_DIR` set to
+  a limited token's folder), `git config --global ci-policy.ghConfigDir <folder>`
+  names the login these reads use instead. Without it a refresh under `GH_CONFIG_DIR`,
+  `GH_TOKEN` or `GITHUB_TOKEN` is refused, so the list never quietly misses a private
+  repo. A folder that does not exist fails the refresh too. Humans
   can break glass for one push with `CI_POLICY_ALLOW_LEAK=1`.
 - **Public push checks** (machine-local, off until configured). Every push
   to a destination the leak check counts as public (anything but a path on

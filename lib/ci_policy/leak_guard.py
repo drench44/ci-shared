@@ -127,6 +127,38 @@ def owners() -> List[str]:
     return out
 
 
+class LoginError(Exception):
+    """ci-policy.ghConfigDir is set but cannot be read: do not guess a login."""
+
+
+def _gh_env() -> Optional[Dict[str, str]]:
+    """The environment for this module's own gh reads.
+
+    A shell can carry a gh login that sees only some repos (GH_CONFIG_DIR set to
+    a fine-grained token's folder). A list read with it would miss a private repo
+    and say nothing. ``ci-policy.ghConfigDir`` in the global git config names the
+    folder of the login that sees them all; unset, gh uses its default login, and
+    a refresh under a login the shell brings is refused (_shell_login).
+    A token in the environment beats any folder, so those are dropped too.
+    """
+    p = subprocess.run(["git", "config", "--global", "--includes", "--type=path", "--get", "ci-policy.ghConfigDir"],
+                       capture_output=True, text=True, errors="replace")
+    if p.returncode == 1:
+        return None                                 # simply not set
+    folder = p.stdout.strip()
+    if p.returncode != 0 or not os.path.isdir(folder):
+        raise LoginError("ci-policy.ghConfigDir in the global git config does not name a folder: "
+                         + (p.stderr.strip()[:200] or folder or "it is empty"))
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    env["GH_CONFIG_DIR"] = folder
+    return env
+
+
+def _shell_login() -> str:
+    """The variable by which this shell picks its own gh login, or ""."""
+    return next((k for k in ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR") if os.environ.get(k)), "")
+
+
 def loose_names() -> Set[str]:
     return {n.lower() for n in _git_lines(["config", "--global", "--get-all", "ci-policy.leakLoose"])}
 
@@ -189,8 +221,8 @@ def _ask_private(repo: str) -> str:
         return ""
     try:
         p = subprocess.run(["gh", "api", f"repos/{repo}", "--jq", ".private"],
-                           capture_output=True, text=True, timeout=GH_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
+                           capture_output=True, text=True, timeout=GH_TIMEOUT, env=_gh_env())
+    except (OSError, subprocess.SubprocessError, LoginError):
         return ""
     return p.stdout.strip() if p.returncode == 0 else ""
 
@@ -225,6 +257,14 @@ def refresh() -> Tuple[bool, str]:
         return False, "no owners configured (git config --global --add ci-policy.privateOwner <owner>)"
     if not shutil.which("gh"):
         return False, "gh is not installed"
+    try:
+        env = _gh_env()
+    except LoginError as e:
+        return False, str(e)
+    if env is None and _shell_login():
+        return False, (f"{_shell_login()} is set, and that login may not see every private repo. "
+                       "The old list was kept. Name the login that sees them all: "
+                       "git config --global ci-policy.ghConfigDir <folder>, often ~/.config/gh")
     names: Set[str] = set()
     vis: Dict[str, str] = {}
     old_vis = load_visibility()
@@ -236,7 +276,7 @@ def refresh() -> Tuple[bool, str]:
         try:
             p = subprocess.run(["gh", "repo", "list", owner, "--limit", str(LIST_LIMIT),
                                 "--json", "name,visibility"],
-                               capture_output=True, text=True, timeout=GH_TIMEOUT)
+                               capture_output=True, text=True, timeout=GH_TIMEOUT, env=env)
         except (OSError, subprocess.SubprocessError) as e:
             return False, f"gh repo list {owner} failed: {e}"
         if p.returncode != 0:

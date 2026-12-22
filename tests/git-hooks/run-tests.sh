@@ -23,7 +23,7 @@ setup() {
   export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE CI_POLICY_ALLOW_MAIN_PUSH CI_POLICY_ALLOWLIST \
     CI_POLICY_DISPATCH_DEPTH CI_POLICY_HOME CI_POLICY_HOOKS_DIR CI_POLICY_TIDY_NO_GH CI_POLICY_PYTHON \
-    GIT_SSH_COMMAND GIT_SSH FAKE_SSH_REPO FAKE_SSH_ROOT FAKE_NOW_PUBLIC
+    GH_CONFIG_DIR GH_TOKEN GITHUB_TOKEN GIT_SSH_COMMAND GIT_SSH FAKE_SSH_REPO FAKE_SSH_ROOT FAKE_NOW_PUBLIC
   mkdir -p "$HOME/Documents"
   git config --global user.email t@example.com
   git config --global user.name t
@@ -1107,6 +1107,51 @@ touch "$HOME/.config/ci-policy/private-names.txt"
 push origin "$B"
 assert_eq "$RC" 0 "(a fresh list needs no refresh: $OUT)"
 unset FAKE_GH_FAIL
+teardown
+
+leak_setup "leak: the list is read with the login ci-policy.ghConfigDir names, not the shell's"
+# The shell's login sees one private repo; the named one also sees new-secret.
+mkdir -p "$HOME/gh-all" "$HOME/gh-some"
+mv "$T/bin/gh" "$T/bin/gh-real"
+cat >"$T/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "$1 dir=${GH_CONFIG_DIR:-none} token=${GH_TOKEN:-none}${GITHUB_TOKEN:-none}" >>"$HOME/gh.log"
+[[ "${GH_CONFIG_DIR:-}" == "$HOME/gh-all" ]] \
+  && export FAKE_REPOS='[{"name":"pubapp","visibility":"PUBLIC"},{"name":"secret-proj","visibility":"PRIVATE"},{"name":"new-secret","visibility":"PRIVATE"}]'
+exec "$(dirname "$0")/gh-real" "$@"
+EOF
+chmod 755 "$T/bin/gh"
+for v in GH_CONFIG_DIR GH_TOKEN GITHUB_TOKEN; do
+  touch -t 202001010000 "$HOME/.config/ci-policy/private-names.txt"
+  OUT=$(env "$v=$HOME/gh-some" "$HOME/.config/ci-policy/bin/ci-policy" refresh-private 2>&1); RC=$?
+  assert_eq "$RC" 1 "($v and no setting: $OUT)"
+  assert_contains "$OUT" "$v is set"
+  assert_eq "$(cat "$HOME/gh.log" 2>/dev/null)" "" "($v and no setting: nothing was asked)"
+  [[ -z "$(find "$HOME/.config/ci-policy/private-names.txt" -mtime -1)" ]] && ok || fail "($v: the old list was marked fresh)"
+done
+export GH_CONFIG_DIR="$HOME/gh-some" GH_TOKEN=t1 GITHUB_TOKEN=t2
+# Set in an included file, as a split git config has it.
+git config --global include.path "$HOME/more.gitconfig"
+# shellcheck disable=SC2088  # git expands this tilde, which is what is tested
+git config --file "$HOME/more.gitconfig" ci-policy.ghConfigDir '~/gh-all'
+: >"$HOME/gh.log"
+OUT=$("$HOME/.config/ci-policy/bin/ci-policy" refresh-private 2>&1); RC=$?
+assert_eq "$RC" 0 "(named login: $OUT)"
+assert_contains "$(cat "$HOME/.config/ci-policy/private-names.txt")" "new-secret"
+: >"$HOME/gh.log"
+lcommit a.txt "see new-secret" "plain"
+push origin "$B"
+assert_eq "$RC" 1 "(a name only the named login sees: $OUT)"
+assert_eq "$(sort -u "$HOME/gh.log")" "api dir=$HOME/gh-all token=nonenone" "(the live visibility read)"
+git config --global --unset include.path
+for bad in "$HOME/gone" ""; do
+  git config --global ci-policy.ghConfigDir "$bad"
+  OUT=$("$HOME/.config/ci-policy/bin/ci-policy" refresh-private 2>&1); RC=$?
+  assert_eq "$RC" 1 "(a folder '$bad' that is not there: $OUT)"
+  assert_contains "$OUT" "ci-policy.ghConfigDir"
+  assert_contains "$(cat "$HOME/.config/ci-policy/private-names.txt")" "new-secret"
+done
+unset GH_CONFIG_DIR GH_TOKEN GITHUB_TOKEN
 teardown
 
 leak_setup "leak: unsetting the git config alone does not turn the check off"
