@@ -253,8 +253,6 @@ def check_push(targets: Sequence[Tuple[Optional[str], bool]], remote: str,
                   f"name: every destination is on {SKIP_KEY}", file=sys.stderr)
     except ConfigError as e:
         return False, [f"cannot tell which public push checks are on: {e}"]
-    if not scans and not forbidden:
-        return True, []
     where = ", ".join(r for r, _ in targets if r) or redact(remote) or "this remote"
     found: List[str] = []
     root = repo_root(cwd) if scans else ""

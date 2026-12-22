@@ -1679,7 +1679,15 @@ assert_eq "$(tr '\n' ' ' <"$FAKE_SCAN_LOG")" "--push $(cd "$R" && pwd -P) $tip -
 export FAKE_SCAN_EXIT=1
 push origin "$B:refs/heads/other-name"
 assert_eq "$RC" 1 "(a refused name is refused there too: $OUT)"
+assert_contains "$OUT" "refused this push"
+assert_eq "$(tail -n 1 "$FAKE_SCAN_LOG.refs")" "refs/heads/other-name" \
+  "(the name on the destination, not the local one)"
 unset FAKE_SCAN_EXIT
+mv "$T/bin/scanner" "$T/bin/scanner.away"
+push origin "$B:refs/heads/other-name"
+assert_eq "$RC" 1 "(a missing scanner refuses there too: $OUT)"
+assert_contains "$OUT" "missing or not executable"
+mv "$T/bin/scanner.away" "$T/bin/scanner"
 icommit b.txt GIT_AUTHOR_EMAIL=jane.doe@example.org
 push origin "$B"
 assert_eq "$RC" 1 "(the identity check still runs on a skipped destination: $OUT)"
