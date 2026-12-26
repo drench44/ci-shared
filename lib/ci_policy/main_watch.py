@@ -3,7 +3,8 @@
 Runs on ``push`` to the default branch. For every commit the push added:
 
 * pass if it matches a rule for this repo in the shared allowlist
-  (policy/main-allowlist.json: subject regex, optional author, optional
+  (policy/main-allowlist.json, public repos only) or in the repo's own
+  .github/main-allowlist.json (subject regex, optional author, optional
   "only these paths changed" globs), for example release bumps. No rule ever
   passes a commit that touches .github/**; or
 * pass if it reached the branch through a PR merged into it (directly, or as
@@ -143,6 +144,12 @@ class PushPlan:
 
 
 REPO_RULES_PATH = ".github/main-allowlist.json"
+# ci-shared is public, so its list must never name a private repo: a repo's own
+# file is the place both messages here point at. The git hook does not read that file.
+WHERE_RULES_GO = (f"Add its rule to this repo's own `{REPO_RULES_PATH}`, through a PR. A machine "
+                  "that pushes it directly needs the rule in a list its git hook reads too (see "
+                  "The allowlist in ci-shared's README). Never name a private repo in ci-shared's "
+                  "`policy/main-allowlist.json`, because that file is public.")
 
 
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -917,9 +924,14 @@ def render_issue_body(repo: str, branch: str, event: Dict[str, Any], plan: PushP
         lines = [f"**main-watch** found changes on `{branch}` that did not come through a "
                  "merged PR with passing checks.", "",
                  f"Push `{before}..{after}` by `{pusher}`. [Workflow run]({run_url})", ""]
-    for a in plan.alerts:
+    # A rules file that was there and not used: else the reader is told to add
+    # a rule that is already in it.
+    # (Cut short: the reason can quote the file, and GitHub refuses a huge issue.)
+    unused = [gh.md_escape(n)[:500] for n in plan.notes
+              if n.startswith(f"{REPO_RULES_PATH} was not used")]
+    for a in plan.alerts + unused:
         lines.append(f"- {a}")
-    if plan.alerts:
+    if plan.alerts or unused:
         lines.append("")
     if flagged:
         lines += ["| Commit | Subject | Why |", "| --- | --- | --- |"]
@@ -927,10 +939,9 @@ def render_issue_body(repo: str, branch: str, event: Dict[str, Any], plan: PushP
             lines.append(f"| [{v.commit.short}](https://github.com/{repo}/commit/{v.commit.sha}) "
                          f"| {gh.md_escape(v.commit.subject)} | {gh.md_escape(v.reason)} |")
         lines.append("")
-    lines.append("This is an alert only; nothing was reverted. If a class of commits is "
-                 "expected here (for example release bumps), add a rule to "
-                 "`policy/main-allowlist.json` in drench44/ci-shared (through a PR). Close "
-                 "this issue once it has been looked at.")
+    lines.append("This is an alert only; nothing was reverted. Is a class of commits "
+                 f"expected here (for example release bumps)? {WHERE_RULES_GO} "
+                 "Close this issue once it has been looked at.")
     return "\n".join(lines)
 
 
@@ -1007,8 +1018,7 @@ def load_config() -> Config:
     if timeout < 0:
         raise ValueError("input pending-timeout-minutes: must be 0 or more")
     if gh.env_input("allow-rules").strip():
-        raise ValueError("input allow-rules was removed: add the rule to "
-                         "policy/main-allowlist.json in ci-shared (through a PR) instead")
+        raise ValueError(f"input allow-rules was removed. {WHERE_RULES_GO}")
     required = parse_required_checks(gh.env_input("required-checks"))
     return Config(
         allow=parse_allow_rules(gh.env_input("allowlist-file"), repo),

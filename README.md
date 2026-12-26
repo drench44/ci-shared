@@ -12,7 +12,7 @@ deploy script with a real health gate for the homelab services.
 | Main watch | `.github/workflows/main-watch.yml` (reusable) | Issue (emailed) when a commit reaches main without a merged, all-green PR |
 | Delivery numbers | `.github/workflows/delivery-numbers.yml` (reusable) | Weekly: merge time, first-time-green share, expired quarantine entries. One issue while a limit is crossed |
 | Main watch audit | `lib/ci_policy/main_watch_audit.py`, run hourly from a private repo | Issue (emailed) when main-watch never concluded on a push, for example while a self-hosted runner is down |
-| Allowlist | `policy/main-allowlist.json` | The only commits allowed on main without a PR. Read by main watch, the git pre-push hook, and the Claude Code push guard |
+| Allowlist | `policy/main-allowlist.json` | The commits a public repo allows on main without a PR (a private repo keeps its own list, see The allowlist). Read by main watch, the git pre-push hook, and the Claude Code push guard |
 | Git hooks | `git-hooks/dispatch`, `install/install-git-hooks.sh`, `lib/ci_policy/branch_tidy.py` | pre-commit: no em dashes, no secrets. pre-push: no pushes to main/master. post-merge (`git pull`): delete local branches whose PR merged (also `git tidy`; opt out with `git config ci-policy.tidy false`). Chains to each repo's own hooks |
 | Deploy | `deploy/homelab-deploy`, `deploy/deploy-lib.sh` | Tag, deploy, real health check, automatic rollback, rollback point in git |
 
@@ -96,9 +96,10 @@ Pinning). Keep the example's concurrency group:
 scheduled re-checks share one group (waiting ones collapse into the newest),
 and each push run has its own, because a push run cancelled while waiting
 would leave its commits unjudged. On every push to the default branch,
-each new commit must match `policy/main-allowlist.json` (the only allow list:
-there is no per-caller `allow-rules` input, since rules a watched repo passed
-in would let a push allow itself) or have reached the branch through a merged
+each new commit must match a rule in `policy/main-allowlist.json` or in the
+repo's own `.github/main-allowlist.json` (see The allowlist; there is no
+per-caller `allow-rules` input, since rules a watched repo passed in would let
+a push allow itself) or have reached the branch through a merged
 PR whose head commit was all green:
 
 - **Every** check run and commit status on the PR head concluded `success`,

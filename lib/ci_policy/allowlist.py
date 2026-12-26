@@ -1,8 +1,10 @@
 """The shared allowlist of commits that may reach a protected branch without a PR.
 
 One JSON file (policy/main-allowlist.json) feeds three guards: main-watch in
-CI, the global git pre-push hook, and the Claude Code push guard. Keeping one
-file means an automation is allowed everywhere or nowhere.
+CI, the global git pre-push hook, and the Claude Code push guard. It is public,
+so it holds public repos only. A private repo's rules live in two private
+places instead (README, "The allowlist"): its own .github/main-allowlist.json
+for main-watch, and the machine's private-allowlist.json for the other two.
 """
 
 from __future__ import annotations
@@ -124,8 +126,9 @@ def load(path: str) -> Dict[str, List[Rule]]:
 
 
 def repo_key(repo: str) -> str:
-    """The key a private repo uses in this public allowlist: the sha256 of its
-    lowercase owner/name, so the file never names it."""
+    """A repo's hashed key, the sha256 of its lowercase owner/name. Such a key is
+    still read, but never put a private repo in the public file, not even as a
+    hash: a guess at the name could confirm it."""
     return "sha256:" + hashlib.sha256(repo.lower().encode("utf-8")).hexdigest()
 
 

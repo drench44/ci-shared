@@ -948,6 +948,10 @@ class MainTests(unittest.TestCase):
         self.assertIn("hotfix straight to main", issue_body)
         self.assertEqual(self.statuses(fake)[C]["state"], "failure")
         self.assertIn("nothing was reverted", issue_body)
+        # A private repo named in the public list would be exposed.
+        self.assertIn("Add its rule to this repo's own `.github/main-allowlist.json`", issue_body)
+        self.assertIn("Never name a private repo in ci-shared's `policy/main-allowlist.json`", issue_body)
+        self.assertIn("a list its git hook reads too", issue_body)
 
     def test_fail_on_alert_false_keeps_job_green(self):
         routes = {**self.compare(api_commit(C, "hotfix")), f"GET {R}/commits/{C}/pulls": [],
@@ -977,6 +981,7 @@ class MainTests(unittest.TestCase):
                 [{"subject": r"^release: v\d+\.\d+\.\d+$", "paths": ["VERSION"]}])})
         self.assertEqual(code, 1, summary)
         self.assertIn("allow-rules was removed", summary)
+        self.assertIn("Never name a private repo", summary)
         self.assertNotIn(C, self.statuses(fake))
 
     def test_ignore_every_check_is_refused_without_required_checks(self):
@@ -1096,10 +1101,20 @@ class MainTests(unittest.TestCase):
         params = [c[2] for c in fake.calls if c[1] == f"{R}/commits"][0]
         self.assertEqual(params, {"path": ".github/main-allowlist.json", "sha": A,
                                   "per_page": 1})
-        code, summary, _, _ = self.run_main(self.repo_rules_routes(rules=[{"name": "bad"}]),
-                                            event())
+        code, summary, _, fake = self.run_main(self.repo_rules_routes(rules=[{"name": "bad"}]),
+                                               event())
         self.assertEqual(code, 1, summary)
         self.assertIn("was not used", summary)
+        # The email says it too, beside its advice to add a rule to that file.
+        self.assertIn("- .github/main-allowlist.json was not used: it is not a valid rules file",
+                      self.issue_bodies(fake)[-1])
+        self.assertRegex(self.issue_bodies(fake)[-1], r"(?m)^- .*was not used.*\n\n\| Commit \|")
+        # The reason can quote the file: a huge one must not make GitHub refuse the issue.
+        code, _, _, fake = self.run_main(
+            self.repo_rules_routes(rules=[{"name": "bad", "subject": "x" * 70000 + "("}]), event())
+        self.assertEqual(code, 1)
+        self.assertIn("was not used", self.issue_bodies(fake)[-1])
+        self.assertLess(len(self.issue_bodies(fake)[-1]), 5000)
 
     def test_repo_rules_need_every_fact_proven(self):
         cases = {
@@ -1122,9 +1137,10 @@ class MainTests(unittest.TestCase):
         }
         for why, kw in cases.items():
             with self.subTest(why=why):
-                code, summary, _, _ = self.run_main(self.repo_rules_routes(**kw), event())
+                code, summary, _, fake = self.run_main(self.repo_rules_routes(**kw), event())
                 self.assertEqual(code, 1, summary)
                 self.assertIn("was not used", summary)
+                self.assertIn("was not used", self.issue_bodies(fake)[-1])
                 self.assertNotIn("allowed by bot", summary)
         # A merge whose file is the reviewed head's is fine.
         code, summary, _, _ = self.run_main(self.repo_rules_routes(parents=2), event())

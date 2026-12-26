@@ -1,5 +1,5 @@
-"""A private repo's allowlist rules are keyed by the sha256 of its name, so the
-public allowlist never names it; lookups by the real name still find them."""
+"""Hashed allowlist keys are still read, and lookups by the real name find them.
+A private repo never goes in the public file, not even as a hash."""
 
 import hashlib
 import json

@@ -3,7 +3,8 @@
 pre-commit   Added lines must not contain an em dash (U+2014) or a secret, and
              no secret-shaped file (.env, id_rsa, ...) may be staged.
 pre-push     Refuse any push that updates or deletes main/master, unless every
-             pushed commit matches policy/main-allowlist.json for this repo.
+             pushed commit matches a rule for this repo in policy/main-allowlist.json
+             or, for a private repo, in this machine's private-allowlist.json.
              Creating main/master on an empty remote (a brand-new repo) is
              allowed. Break glass (humans only): CI_POLICY_ALLOW_MAIN_PUSH=1.
 allow-check  The same allowlist test for a push that has not happened yet, used
@@ -825,8 +826,13 @@ def pre_push(remote: str, url: str, lines: Iterable[str], cwd: Optional[str] = N
               + "\n".join(lines_out), file=sys.stderr)
     if status:
         print("  Push a branch and open a PR instead: git push -u origin HEAD:<branch-name>\n"
-              "  Automation that must commit to main belongs in policy/main-allowlist.json\n"
-              "  (drench44/ci-shared). Humans can break glass with\n"
+              "  Automation that must commit to main needs a rule.\n"
+              "  Public repo: policy/main-allowlist.json in drench44/ci-shared.\n"
+              "  Private repo: never there, because that file is public. Its rule goes in\n"
+              "  ~/.config/ci-policy/private-allowlist.json for this hook, and in the repo's own\n"
+              "  .github/main-allowlist.json for main-watch. The two have different shapes, see\n"
+              "  The allowlist in ci-shared's README.\n"
+              "  Humans can break glass with\n"
               "  CI_POLICY_ALLOW_MAIN_PUSH=1 git push ...", file=sys.stderr)
     return status
 

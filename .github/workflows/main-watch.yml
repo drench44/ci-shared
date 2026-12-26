@@ -1,7 +1,8 @@
 # Reusable main-branch watchdog. Call it on push to the default branch AND on a
 # schedule; see examples/main-watch.yml. Every new commit must come from a
-# merged PR whose head checks were all green (or match
-# policy/main-allowlist.json, the only allow list; no rule passes a commit
+# merged PR whose head checks were all green (or match a rule in
+# policy/main-allowlist.json, which is public and holds public repos only, or
+# in the calling repo's own .github/main-allowlist.json; no rule passes a commit
 # that touches .github/). Anything else, and any force push or branch
 # deletion, opens (or comments on) one issue labeled main-watch, which GitHub
 # emails to the repo owner. Checks still running when the PR was merged are

@@ -36,6 +36,7 @@ jobs:
       # Optional: checks to leave out (globs). '*' is refused unless
       # required-checks names what must pass.
       # ignore-checks: Claude*
-      # Commits allowed without a PR come only from policy/main-allowlist.json
-      # in ci-shared (change it through a PR there); no rule passes a commit
-      # that touches .github/.
+      # Commits allowed without a PR need a rule in this repo's own
+      # .github/main-allowlist.json. A public repo may use ci-shared's
+      # policy/main-allowlist.json instead. That file is public, so never put a
+      # private repo in it. No rule passes a commit that touches .github/.
