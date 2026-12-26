@@ -825,8 +825,9 @@ def pre_push(remote: str, url: str, lines: Iterable[str], cwd: Optional[str] = N
               + "\n".join(lines_out), file=sys.stderr)
     if status:
         print("  Push a branch and open a PR instead: git push -u origin HEAD:<branch-name>\n"
-              "  Automation that must commit to main belongs in policy/main-allowlist.json\n"
-              "  (drench44/ci-shared). Humans can break glass with\n"
+              "  Automation that must commit to main needs a rule, in policy/main-allowlist.json\n"
+              "  (drench44/ci-shared) for a public repo. That file is public, so a private repo's\n"
+              "  rule goes in ~/.config/ci-policy/private-allowlist.json. Humans can break glass with\n"
               "  CI_POLICY_ALLOW_MAIN_PUSH=1 git push ...", file=sys.stderr)
     return status
 

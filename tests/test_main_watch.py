@@ -948,6 +948,9 @@ class MainTests(unittest.TestCase):
         self.assertIn("hotfix straight to main", issue_body)
         self.assertEqual(self.statuses(fake)[C]["state"], "failure")
         self.assertIn("nothing was reverted", issue_body)
+        # A private repo named in the public list would be exposed.
+        self.assertIn("this repo's own .github/main-allowlist.json", issue_body)
+        self.assertIn("never a private repo's in ci-shared's policy/main-allowlist.json", issue_body)
 
     def test_fail_on_alert_false_keeps_job_green(self):
         routes = {**self.compare(api_commit(C, "hotfix")), f"GET {R}/commits/{C}/pulls": [],
@@ -977,6 +980,7 @@ class MainTests(unittest.TestCase):
                 [{"subject": r"^release: v\d+\.\d+\.\d+$", "paths": ["VERSION"]}])})
         self.assertEqual(code, 1, summary)
         self.assertIn("allow-rules was removed", summary)
+        self.assertIn("never a private", summary)
         self.assertNotIn(C, self.statuses(fake))
 
     def test_ignore_every_check_is_refused_without_required_checks(self):
