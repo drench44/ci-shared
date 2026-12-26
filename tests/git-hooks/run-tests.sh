@@ -353,7 +353,8 @@ git -C "$R" add -A; git -C "$R" commit -q --no-verify -m "release: v1.4.1"
 push origin main
 assert_eq "$RC" 1 "$OUT"
 # The refusal must not send a private repo's rule to the public list.
-assert_contains "$OUT" "rule goes in ~/.config/ci-policy/private-allowlist.json"
+assert_contains "$OUT" "Private repo: never there, because that file is public."
+assert_contains "$OUT" "~/.config/ci-policy/private-allowlist.json for this hook"
 teardown
 
 setup "repo name comes from a GitHub remote URL"
