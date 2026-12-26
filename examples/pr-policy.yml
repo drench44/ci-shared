@@ -16,10 +16,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   policy:
-    # Pin to a ci-policy commit (full SHA) and pass the same SHA as ci-policy-ref.
-    uses: drench44/ci-shared/.github/workflows/pr-policy.yml@<full sha> # main @ <short sha>
+    # Pin to a ci-policy commit (full SHA). The job runs that commit's code.
+    uses: drench44/ci-shared/.github/workflows/pr-policy.yml@<full sha> # main
     with:
-      ci-policy-ref: <full sha>
       # Private repo: your self-hosted runner labels. Public repo: '"ubuntu-latest"'.
       runs-on: '["self-hosted"]'
       # Optional: this repo's own rules files, on top of the defaults (agent

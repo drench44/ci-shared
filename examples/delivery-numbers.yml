@@ -11,10 +11,9 @@ permissions:
   issues: write         # the one tracking issue
 jobs:
   numbers:
-    # Pin to a ci-policy commit (full SHA) and pass the same SHA as ci-policy-ref.
-    uses: drench44/ci-shared/.github/workflows/delivery-numbers.yml@<full sha> # main @ <short sha>
+    # Pin to a ci-policy commit (full SHA). The job runs that commit's code.
+    uses: drench44/ci-shared/.github/workflows/delivery-numbers.yml@<full sha> # main
     with:
-      ci-policy-ref: <full sha>
       # Private repo: your self-hosted runner labels. Public repo: '"ubuntu-latest"'.
       runs-on: '["self-hosted"]'
       # Optional, shown with their defaults:

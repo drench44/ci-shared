@@ -1,5 +1,7 @@
 # ci-policy dogfoods its own reusable workflows: pr-policy from the commit
-# under test, main-watch from the commit before the push (see `pin`).
+# under test (it passes no ci-policy-ref, as a caller would not, so the code is
+# the workflow's own commit: on a pull request, GitHub's merge of the head into
+# main), main-watch from the commit before the push (see `pin`).
 name: policy
 on:
   pull_request:
@@ -24,7 +26,6 @@ jobs:
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/pr-policy.yml
     with:
-      ci-policy-ref: ${{ github.event.pull_request.head.sha }}
       # This repo's own rules files: the policy code every caller runs, the
       # allowlist, the git hooks and their installer, and the deploy script.
       rules-globs-extra: |

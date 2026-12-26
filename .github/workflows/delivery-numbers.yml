@@ -19,9 +19,13 @@ on:
         type: string
         default: '"ubuntu-latest"'
       ci-policy-ref:
-        description: Ref of drench44/ci-shared to run. Keep it the same as the ref in `uses:`.
+        description: >-
+          Leave it out: the job runs the policy code of the commit this
+          workflow file was called at (the SHA in `uses:`). Set it only to
+          run another commit's code, or on a runner too old to report that
+          commit.
         type: string
-        default: main
+        default: ""
       days:
         description: Length of the window, in days.
         type: string
@@ -56,11 +60,32 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 15
     steps:
+      # The policy code comes from the commit this workflow file was called at
+      # (job.workflow_sha), so a caller pins one SHA, in `uses:`, and whatever
+      # moves that pin moves the code with it. ci-policy-ref overrides it. With
+      # neither, stop: never fall back to a branch.
+      - name: Pick the ci-policy commit
+        id: policy
+        env:
+          GIVEN: ${{ inputs.ci-policy-ref }}
+          OWN: ${{ job.workflow_sha }}
+        run: |
+          GIVEN="$(printf '%s' "$GIVEN" | tr -d '[:space:]')"
+          OWN="$(printf '%s' "$OWN" | tr -d '[:space:]')"
+          ref="${GIVEN:-$OWN}"
+          if [ -n "$GIVEN" ] && [ -n "$OWN" ] && [ "$GIVEN" != "$OWN" ]; then
+            echo "::notice::ci-policy-ref ($GIVEN) is used in place of this workflow's own commit ($OWN)"
+          fi
+          if [ -z "$ref" ]; then
+            echo "::error::no ci-policy commit to run: the runner did not report this workflow's own commit (job.workflow_sha) and the caller passed no ci-policy-ref. Pass ci-policy-ref with the same SHA as in uses:"
+            exit 1
+          fi
+          echo "ref=$ref" >>"$GITHUB_OUTPUT"
       - name: Check out ci-policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: drench44/ci-shared
-          ref: ${{ inputs.ci-policy-ref }}
+          ref: ${{ steps.policy.outputs.ref }}
           path: .ci-policy
           persist-credentials: false
       - name: Count the delivery numbers
