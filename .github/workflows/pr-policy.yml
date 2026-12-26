@@ -1,10 +1,13 @@
 # Reusable PR policy check. Call it from a repo's workflow; see
-# examples/pr-policy.yml. It checks three things and nothing else:
+# examples/pr-policy.yml. It checks four things and nothing else:
 #   1. the PR body says which review band ran (zero to three review agents),
 #   2. a PR that says it fixes a regression adds or changes a test file,
 #   3. size: warn over 800 changed lines, fail over 2,500 unless the
 #      size-override label is on the PR or the body has "Size-override: <reason>".
 #      Lockfiles, generated and vendored files are not counted.
+#   4. a PR that changes a rules file (agent instructions, skills, hooks,
+#      workflows, service and timer units, plus rules-globs-extra) is never
+#      band zero.
 name: pr-policy
 
 on:
@@ -41,6 +44,13 @@ on:
         description: More globs that count as test files.
         type: string
         default: ""
+      rules-globs-extra:
+        description: >-
+          More globs that count as rules files, which a band-zero PR may not
+          change (newline or comma separated). Adds to the defaults; nothing
+          takes a default away.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -69,4 +79,5 @@ jobs:
           INPUT_SIZE_OVERRIDE_LABEL: ${{ inputs.size-override-label }}
           INPUT_SIZE_IGNORE_GLOBS_EXTRA: ${{ inputs.size-ignore-globs-extra }}
           INPUT_TEST_GLOBS_EXTRA: ${{ inputs.test-globs-extra }}
+          INPUT_RULES_GLOBS_EXTRA: ${{ inputs.rules-globs-extra }}
         run: python3 -m ci_policy.pr_policy

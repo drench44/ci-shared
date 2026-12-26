@@ -8,7 +8,7 @@ deploy script with a real health gate for the homelab services.
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| PR policy | `.github/workflows/pr-policy.yml` (reusable) | Band stated, regression fix has a test, size limit |
+| PR policy | `.github/workflows/pr-policy.yml` (reusable) | Band stated, regression fix has a test, size limit, rules files never band zero |
 | Main watch | `.github/workflows/main-watch.yml` (reusable) | Issue (emailed) when a commit reaches main without a merged, all-green PR |
 | Delivery numbers | `.github/workflows/delivery-numbers.yml` (reusable) | Weekly: merge time, first-time-green share, expired quarantine entries. One issue while a limit is crossed |
 | Main watch audit | `lib/ci_policy/main_watch_audit.py`, run hourly from a private repo | Issue (emailed) when main-watch never concluded on a push, for example while a self-hosted runner is down |
@@ -32,7 +32,8 @@ Rules, for PRs opened by `drench44` (other people and bots pass with a notice):
 
 1. **Review band.** The body says which band ran, in any wording the PR hook
    already produces: `Review band: one agent (code-reviewer), ordinary code`,
-   `All three review agents ran`, `Review-band: 0 (docs only)`.
+   `All three review agents ran`, `Review-band: 0 (docs only)`. Band zero is
+   for docs that are not rules files (rule 4).
 2. **Regression fixes need a test.** If the title says "regression"/"regressed",
    or the body says it fixes one ("fixes a regression from #88", "broken in
    #1089"), some test file must be added or changed. "No regressions",
@@ -44,6 +45,45 @@ Rules, for PRs opened by `drench44` (other people and bots pass with a notice):
    `linguist-generated` or `linguist-vendored`. Over 800: warning. Over 2,500:
    fails unless the `size-override` label is on the PR or the body has a
    `Size-override: <reason>` line.
+4. **Rules files are never band zero.** A rules file tells an agent or a
+   machine what to do, so a change to one is not a docs change, however small.
+   The defaults are `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and
+   `.claude` (the folder, or a link or submodule of that name) at any depth,
+   `skills/**`, `hooks/**`, `.githooks/**` and `.github/**` at the repo root
+   (and a link or submodule named `.githooks` or `.github`),
+   and `*.service` and `*.timer` files and `*.service.d/` and `*.timer.d/`
+   folders anywhere; a repo adds its own paths with the `rules-globs-extra`
+   input, and no input takes a default away. A band-zero PR that changes,
+   renames or deletes one fails. On such a PR the band must be on one strict
+   line: `Review band:` (or `Band:`) at the start of a line, then the count,
+   then nothing but an optional `agent(s)` or `review agent(s)` before a
+   bracket, comma, full stop, semicolon, colon, table bar or the end of the
+   line.
+   `Review band: one agent (code-reviewer), a hook change` and `Review band:
+   3` are plain. (`=` works in place of the colon, and the line may start
+   with quote, list, checkbox, table, heading or emphasis marks.) Every line
+   that starts with `Review band` or `Band` counts, with or without a colon
+   (`Band-0` too), in a quote or a code block too: each must be in this
+   form, and they must give the same count. A label after an HTML tag or a
+   bullet character does not start the line and is not seen. Markdown is not
+   parsed, so a sample line or a sentence that starts that way and says
+   something else makes the band unclear, and the failure names that line. A bare `## Review band` heading states nothing and is
+   left out.
+   Free wording that rule 1 accepts is not trusted for the number, because a
+   count that is only mentioned is not proof a review ran: `Review band:
+   skipped (one-line change)`, `Review band: one agent would be too many`,
+   `Review band: 2 of 3 agents ran`, a bare `All three review agents ran`
+   and two strict lines that disagree all fail. The same holds when GitHub
+   lists only part of the changed files, or sends no file count to hold the
+   list against. There is no escape line: the fix is to run one reviewer and
+   state that band. An entry of `rules-globs-extra` written in a way that
+   usually matches nothing stops the check with an error: a leading `./` or
+   `!`, a doubled slash, a `.` or `..` path part, a `[` or `]` (a folder
+   named `[slug]` would be read as a set of letters), a brace with no
+   partner, an entry that compiles to no pattern,
+   or a space, quote, backtick, backslash, `#` or `;` (so a trailing comment
+   too; write `?` in place of such a character in a real path). One leading
+   `/` is fine and means the repo root.
 
 The job summary explains every result. The check re-runs when the body or
 labels change.

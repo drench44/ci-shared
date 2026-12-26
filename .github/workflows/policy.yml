@@ -25,6 +25,14 @@ jobs:
     uses: ./.github/workflows/pr-policy.yml
     with:
       ci-policy-ref: ${{ github.event.pull_request.head.sha }}
+      # This repo's own rules files: the policy code every caller runs, the
+      # allowlist, the git hooks and their installer, and the deploy script.
+      rules-globs-extra: |
+        lib/**
+        policy/**
+        git-hooks/**
+        install/**
+        deploy/**
   # main-watch judges a push to main with the code and allowlist from BEFORE
   # that push (the old tip), so a push cannot rewrite the rules it is judged
   # by. The scheduled re-check uses the first parent of main's tip.

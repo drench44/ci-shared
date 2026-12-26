@@ -22,3 +22,9 @@ jobs:
       ci-policy-ref: <full sha>
       # Private repo: your self-hosted runner labels. Public repo: '"ubuntu-latest"'.
       runs-on: '["self-hosted"]'
+      # Optional: this repo's own rules files, on top of the defaults (agent
+      # instructions, skills, hooks, workflows, service and timer units). A
+      # PR that changes one is never band zero.
+      # rules-globs-extra: |
+      #   deploy/**
+      #   docs/runbook.md

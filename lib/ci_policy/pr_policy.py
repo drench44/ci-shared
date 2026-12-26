@@ -1,6 +1,6 @@
 """pr-policy: the pull request rules every drench44 repo shares.
 
-Three rules, kept light on purpose. None of them asks for new paperwork beyond
+Four rules, kept light on purpose. None of them asks for new paperwork beyond
 what the PR-creation hook already has Claude write.
 
 1. band        The body must say which review band ran: zero, one, two, or
@@ -14,6 +14,15 @@ what the PR-creation hook already has Claude write.
 3. size        Changed lines, not counting lockfiles and generated files. Over
                800: warning. Over 2,500: fails, unless the `size-override` label
                is on the PR or the body has a `Size-override: <reason>` line.
+4. band-floor  A PR that changes a rules file is never band zero. A rules file
+               tells an agent or a machine what to do: agent instructions,
+               skills, hooks, workflows, service and timer units, plus the
+               paths a repo adds with `rules-globs-extra`. On such a PR the
+               band must be on one strict line ("Review band: one agent
+               (code-reviewer), why", "Band: 3"), and every line that
+               starts that way must agree; free wording is not trusted
+               for the number. There is no escape line: the fix is
+               to run one reviewer and say so.
 
 PRs by people other than the owners, and bot PRs, pass with a notice.
 
@@ -31,7 +40,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
 from ci_policy import gh
-from ci_policy.globs import GlobSet, merge
+from ci_policy.globs import GlobSet, compile_glob, merge, split_list
 
 DEFAULT_OWNERS = ["drench44"]
 
@@ -53,6 +62,15 @@ DEFAULT_SIZE_IGNORE_GLOBS = [
     # vendored and captured data
     "vendor/**", "**/vendor/**", "third_party/**", "**/third_party/**",
     "**/node_modules/**", "**/fixtures/**", "**/__fixtures__/**", "**/testdata/**",
+]
+
+# Files that tell an agent or a machine what to do. A change to one is a rules
+# change, not a docs change, however small the diff. A repo adds its own paths
+# with `rules-globs-extra`; there is no input that takes paths away.
+DEFAULT_RULES_GLOBS = [
+    "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "**/.claude/**", ".claude", "skills/**",
+    "hooks/**", ".githooks/**", ".githooks", ".github/**", ".github", "*.service", "*.timer",
+    "**/*.service.d/**", "**/*.timer.d/**",
 ]
 
 DEFAULT_SIZE_WARN = 800
@@ -90,8 +108,32 @@ def strip_comments(text: str) -> str:
     return _HTML_COMMENT.sub("", text or "")
 
 
-def find_band(body: str) -> Tuple[Optional[int], str]:
-    """Return (number of review agents, the matching text), or (None, "")."""
+# A line that starts with the band label, "Review band" or "Band", after any
+# quote, list, checkbox, table, heading or emphasis marks, with or without a
+# colon after it. ("Bands", "bandwidth" and "band-floor" are other words;
+# "band-0" is the label and a count.)
+# The marks are read one at a time, each in one way only, so a long run of
+# them costs one pass.
+_BAND_LABEL = (r"^(?:[ \t>*_#`+|-]|\d{1,3}[.)][ \t]|\[[ xX]\])*"
+               r"(?:review[ \t-]*)?band(?!\w|-(?!\d))")
+_BAND_LINE = re.compile(_BAND_LABEL, re.I | re.M)
+# The one form band-floor trusts: the label, a colon or an equals sign, the
+# count, then nothing but an optional "agent(s)" or "review agent(s)" before a
+# bracket, a comma, a full stop, a semicolon, a colon, a table bar or the end
+# of the line.
+_STRICT_BAND = re.compile(
+    _BAND_LABEL + r"[*_`]*[ \t]*[:=][ \t*_`]*" + _COUNT +
+    r"(?:[ \t-]+(?:review[ \t-]+)?agents?)?[*_`]*(?=[ \t\r]*(?:[(,.;:|]|$))",
+    re.I | re.M)
+
+
+def _count_value(word: str) -> int:
+    word = re.sub(r"\s+", " ", word.lower())
+    return 3 if word == "all three" else _COUNT_VALUE[word]
+
+
+def _first_band(body: str) -> Tuple[Optional[int], str]:
+    """The first band wording in the body, read loosely (rule 1's reader)."""
     for index, pattern in enumerate(_BAND_PATTERNS):
         for m in pattern.finditer(body):
             if index == len(_BAND_PATTERNS) - 1:
@@ -101,10 +143,70 @@ def find_band(body: str) -> Tuple[Optional[int], str]:
                 after = body[m.end():m.end() + 20]
                 if not (_REVIEW_CONTEXT.search(line) or _BAND_AFTER.match(after)):
                     continue
-            word = re.sub(r"\s+", " ", m.group(1).lower())
-            value = 3 if word == "all three" else _COUNT_VALUE[word]
-            return value, m.group(0).strip(" \t*_#>`-")
+            return _count_value(m.group(1)), m.group(0).strip(" \t*_#>`-")
     return None, ""
+
+
+def _band_lines(body: str):
+    """(the line, its strict match or None) for each line that starts with the label.
+
+    A line that holds the label and nothing else, such as a "## Review band"
+    heading, states nothing and is left out.
+    """
+    found = []
+    for m in _BAND_LINE.finditer(body):
+        end = body.find("\n", m.start())
+        end = len(body) if end == -1 else end
+        if body[m.end():end].strip(" \t\r*_`#:="):
+            found.append((body[m.start():end].strip(), _STRICT_BAND.match(body, m.start())))
+    return found
+
+
+def band_problem(body: str) -> str:
+    """Why the band is not plain, naming the line or the counts at fault."""
+    lines = _band_lines(body)
+    loose = [line for line, strict in lines if not strict]
+    if loose:
+        return ("this line starts with the band label and is not in the strict form: "
+                f"\"{loose[0][:100]}\"")
+    counts = sorted({_count_value(strict.group(1)) for _, strict in lines})
+    if len(counts) > 1:
+        return "the band lines state different counts (" + " and ".join(map(str, counts)) + ")"
+    return "no line starts with `Review band:` or `Band:` and then a count"
+
+
+def read_band(body: str) -> Tuple[Optional[int], str, bool]:
+    """Return (number of review agents, the matching text, is the count plain).
+
+    Rule 1 takes free wording, and free wording cannot be trusted for a
+    number: "Review band: docs only, one line, no agents" starts with "one",
+    "Review band: skipped, one agent would be too many" has a count beside
+    "agent" for a review that never ran, and a sentence about "the review
+    band 3 rule" is not a band at all. So the count is plain only when:
+
+    * the body has a line that starts with the band label ("Review band" or
+      "Band", with or without a colon), and
+    * every such line is in the one strict form (see _STRICT_BAND), such as
+      "Review band: one agent (code-reviewer), why" or "Band: 3", and
+    * they all give the same count.
+
+    Every line that starts with the label and says something counts,
+    wherever it is: in a quote, a list or a code block too. Markdown is not
+    parsed, so a sample line or a sentence that starts that way and says
+    something else makes the band unclear instead of being guessed at.
+
+    Otherwise the first loose wording is returned as before, marked not
+    plain: rule 1 still passes on it, and band-floor does not trust it.
+    """
+    lines = _band_lines(body)
+    if lines and all(strict for _, strict in lines):
+        stated = {_count_value(strict.group(1)) for _, strict in lines}
+        if len(stated) == 1:
+            return stated.pop(), lines[0][1].group(0).strip(" \t*_#>`+-"), True
+    value, said = _first_band(body)
+    if value is None:
+        return None, "", False
+    return value, said, False
 
 
 # --------------------------------------------------------- regression wording
@@ -186,6 +288,7 @@ class Config:
     size_fail: int = DEFAULT_SIZE_FAIL
     size_label: str = DEFAULT_SIZE_LABEL
     no_test_label: str = DEFAULT_NO_TEST_LABEL
+    rules: GlobSet = field(default_factory=lambda: GlobSet(DEFAULT_RULES_GLOBS))
 
 
 @dataclass
@@ -232,12 +335,13 @@ def evaluate(pr: PullRequest, cfg: Config) -> Result:
     title = pr.title or ""
 
     # 1. Review band.
-    band, said = find_band(body)
+    band, said, band_plain = read_band(body)
     if band is None:
         checks.append(Check("band", "fail", "The PR body does not say which review band ran.",
                             ["Add one line, for example `Review band: one agent "
                              "(code-reviewer), ordinary code change`. Zero agents is fine "
-                             "for docs-only changes; say so."]))
+                             "for a docs-only change that touches no rules file; say "
+                             "so."]))
     else:
         checks.append(Check("band", "pass", f"{band} review agent(s): \"{said}\"."))
 
@@ -277,17 +381,21 @@ def evaluate(pr: PullRequest, cfg: Config) -> Result:
             "file(s) not counted)" if ignored else "")
     biggest = [f"`{f.path}` {f.changes}" for f in sorted(counted, key=lambda f: -f.changes)[:5]]
     if not pr.files_complete:
-        note += "; GitHub listed only part of the changed files, so the real size is larger"
+        note += ("; GitHub listed only part of the changed files, or sent no count to hold "
+                 "the list against, so the real size may be larger")
     if size > cfg.size_fail or not pr.files_complete:
         reason = _line_value(_OVERRIDE_LINE, body)
+        # A short list is over the limit only as far as anyone can tell.
+        over = (f"{size} changed lines, over the {cfg.size_fail} limit" if size > cfg.size_fail
+                else f"At least {size} changed lines")
         if _has_label(pr, cfg.size_label):
             checks.append(Check("size", "warn",
-                                f"{size} changed lines, over the {cfg.size_fail} limit, allowed "
-                                f"by the `{cfg.size_label}` label{note}.", biggest))
+                                f"{over}, allowed by the `{cfg.size_label}` label{note}.",
+                                biggest))
         elif reason:
             checks.append(Check("size", "warn",
-                                f"{size} changed lines, over the {cfg.size_fail} limit, allowed "
-                                f"by `Size-override: {reason}`{note}.", biggest))
+                                f"{over}, allowed by `Size-override: {reason}`{note}.",
+                                biggest))
         else:
             checks.append(Check("size", "fail",
                                 (f"{size} changed lines is over the {cfg.size_fail} limit{note}."
@@ -301,6 +409,62 @@ def evaluate(pr: PullRequest, cfg: Config) -> Result:
                             f"{note}.", biggest))
     else:
         checks.append(Check("size", "pass", f"{size} changed lines{note}."))
+
+    # 4. Band floor: a rules file is never band zero.
+    rules = []
+    for f in pr.files:
+        if cfg.rules.matches(f.path):
+            rules.append(f.path)
+        elif f.previous_path and cfg.rules.matches(f.previous_path):
+            rules.append(f"{f.previous_path} -> {f.path}")   # moved out of a rules path
+    if band is None:
+        checks.append(Check("band-floor", "skip",
+                            "No band stated, so there is no band to hold against the files."))
+    elif not band_plain and (rules or not pr.files_complete):
+        what = (f"The PR changes {len(rules)} rules file(s) ({', '.join(_list(rules, 5))})"
+                if rules else
+                "GitHub listed only part of the changed files, or sent no count to hold the "
+                "list against, so whether a rules file changed is unknown")
+        checks.append(Check("band-floor", "fail",
+                            f"{what}, and the body does not state the number of review "
+                            f"agents plainly: {band_problem(body)}. Use one line such as "
+                            "`Review band: one agent (code-reviewer), <why>`.",
+                            ["Use one line in this form, with the count directly after the "
+                             "word band and nothing between the count and a bracket, comma "
+                             "or full stop but the word agent(s): `Review band: one agent "
+                             "(code-reviewer), <why>` or `Review band: three agents`.",
+                             "Every line that starts with `Review band` or `Band` counts, "
+                             "with or without a colon, in a quote or a code block too. Each "
+                             "must be in this form, and they must agree; start any other "
+                             "sentence with another word. Rules files need at least one "
+                             "agent."]))
+    elif band > 0:
+        checks.append(Check("band-floor", "pass",
+                            (f"{len(rules)} rules file(s) changed, and the band is not zero."
+                             if rules else
+                             "No rules file changed." if pr.files_complete else
+                             "The band is not zero (GitHub listed only part of the changed "
+                             "files).")))
+    elif rules:
+        checks.append(Check("band-floor", "fail",
+                            f"Band zero, but the PR changes {len(rules)} rules file(s): "
+                            f"{', '.join(_list(rules, 5))}. Rules files need a reviewer.",
+                            ["A rules file tells an agent or a machine what to do, so a change "
+                             "to one is never docs-only. Run at least one review agent on this "
+                             "PR and state that band.",
+                             "Rules files match: " + ", ".join(
+                                 f"`{g}`" for g in cfg.rules.patterns) + "."]))
+    elif not pr.files_complete:
+        checks.append(Check("band-floor", "fail",
+                            "Band zero, but GitHub listed only part of the changed files, or "
+                            "sent no count to hold the list against, so whether a rules file "
+                            "changed is unknown.",
+                            ["Split the PR, or run at least one review agent and state that "
+                             "band."]))
+    else:
+        checks.append(Check("band-floor", "pass", "Band zero and no rules file changed.",
+                            ["Rules files match: " + ", ".join(
+                                f"`{g}`" for g in cfg.rules.patterns) + "."]))
 
     return Result(checks)
 
@@ -353,7 +517,59 @@ def load_config() -> Config:
         size_warn=gh.env_int("size-warn", DEFAULT_SIZE_WARN),
         size_fail=gh.env_int("size-fail", DEFAULT_SIZE_FAIL),
         size_label=gh.env_input("size-override-label", DEFAULT_SIZE_LABEL),
+        # Add only: a caller cannot take a default rules path away.
+        rules=GlobSet(merge(DEFAULT_RULES_GLOBS, None, _rules_extra())),
     )
+
+
+def _balanced(glob: str) -> bool:
+    """Every { has its } after it: an open brace is read as a plain character."""
+    depth = 0
+    for ch in glob:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def _rules_extra() -> str:
+    """The rules-globs-extra input, refused when an entry cannot match what it means.
+
+    A glob that matches nothing protects nothing and says nothing, so the
+    shapes that do that by mistake stop the check instead: a leading ./ or !,
+    an empty, "." or ".." path part (a doubled slash), a space, a quote, a
+    backtick, a backslash, a # or a ;, a square bracket (a folder named
+    [slug] would be read as a set of letters), a brace with no partner, and
+    a pattern that compiles to nothing or not at all. A real path that holds
+    one of those characters is written with ? in its place, and a choice
+    with braces: deploy/{a,b}/**. One leading slash is fine: it means the
+    repo root, as in a .gitignore.
+    """
+    raw = gh.env_input("rules-globs-extra")
+    for item in split_list(raw):
+        core = item[1:] if item.startswith("/") else item
+        parts = (core[:-1] if core.endswith("/") else core).split("/")
+        bad = (item.startswith("!") or any(c.isspace() for c in item)
+               or any(c in item for c in "\"'`\\#;[]")
+               or any(part in ("", ".", "..") for part in parts)
+               or not _balanced(item))
+        if not bad:
+            try:
+                bad = not compile_glob(item)
+            except re.error:
+                bad = True
+        if bad:
+            raise ValueError(
+                f"input rules-globs-extra: {item!r} is not accepted, because a path written "
+                "this way usually matches nothing. Write it from the repo root, such as "
+                "deploy/**, with no leading ./ or !, no doubled slash, no [ or ], no "
+                "brace without its partner, and no space, quote, backtick, backslash, # "
+                "or ; (use ? in place of such a character in a real path; a comment goes "
+                "on its own line, starting with #).")
+    return raw
 
 
 def fetch_gitattributes(api: gh.GitHub, repo: str, ref: str) -> str:
@@ -375,10 +591,16 @@ def fetch_pull_request(api: gh.GitHub, repo: str, number: int) -> Tuple[PullRequ
     pr = api.get(f"/repos/{repo}/pulls/{number}")
     files = api.paginate(f"/repos/{repo}/pulls/{number}/files")
     changed_files = pr.get("changed_files")
-    if isinstance(changed_files, int) and len(files) < changed_files:
+    # bool is an int in Python; True is not a count.
+    counted = isinstance(changed_files, int) and not isinstance(changed_files, bool)
+    complete = counted and len(files) >= changed_files
+    if not complete:
         # The files API stops at 3000 files. The size cannot be trusted, so the
-        # size rule treats the PR as over the limit (see evaluate).
-        gh.annotate("warning", f"GitHub listed {len(files)} of {changed_files} changed files; "
+        # size rule treats the PR as over the limit (see evaluate), and band-floor
+        # does not say "no rules file changed". With no count from GitHub at all
+        # there is nothing to hold the list against, so that is not complete either.
+        gh.annotate("warning", f"GitHub listed {len(files)} of "
+                    f"{changed_files if counted else 'an unknown number of'} changed files; "
                     "treating the PR as over the size limit.", "pr-policy")
     user = pr.get("user") or {}
     login = user.get("login") or ""
@@ -393,7 +615,7 @@ def fetch_pull_request(api: gh.GitHub, repo: str, number: int) -> Tuple[PullRequ
                           status=f.get("status", "modified"),
                           previous_path=f.get("previous_filename")) for f in files],
         labels=[label.get("name", "") for label in pr.get("labels") or []],
-        files_complete=not (isinstance(changed_files, int) and len(files) < changed_files),
+        files_complete=complete,
     ), ((pr.get("base") or {}).get("sha") or "")
 
 
