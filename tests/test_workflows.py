@@ -60,6 +60,30 @@ class PinTests(unittest.TestCase):
                     self.assertNotRegex(ref, r"@(main|master)$")
 
 
+class PrPolicyWiringTests(unittest.TestCase):
+    def setUp(self):
+        self.text = read(os.path.join(ROOT, ".github", "workflows", "pr-policy.yml"))
+
+    def test_every_input_reaches_the_script(self):
+        # An input the job never hands to the script changes nothing, silently.
+        inputs = re.findall(r"^      ([a-z-]+):\n", self.text, re.M)
+        self.assertIn("rules-globs-extra", inputs)
+        for name in inputs:
+            if name in ("runs-on", "ci-policy-ref"):
+                continue
+            env = "INPUT_" + name.upper().replace("-", "_")
+            with self.subTest(input=name):
+                self.assertIn(f"{env}: ${{{{ inputs.{name} }}}}", self.text)
+
+    def test_this_repos_own_caller_names_its_rules_paths(self):
+        own = read(os.path.join(ROOT, ".github", "workflows", "policy.yml"))
+        block = re.search(r"rules-globs-extra: \|\n((?:        \S.*\n)+)", own)
+        self.assertIsNotNone(block, "policy.yml passes no rules-globs-extra")
+        paths = block.group(1).split()
+        for needed in ("lib/**", "policy/**", "git-hooks/**", "install/**", "deploy/**"):
+            self.assertIn(needed, paths)
+
+
 class MainWatchWiringTests(unittest.TestCase):
     def setUp(self):
         self.text = read(os.path.join(ROOT, ".github", "workflows", "main-watch.yml"))
