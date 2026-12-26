@@ -926,7 +926,9 @@ def render_issue_body(repo: str, branch: str, event: Dict[str, Any], plan: PushP
                  f"Push `{before}..{after}` by `{pusher}`. [Workflow run]({run_url})", ""]
     # A rules file that was there and not used: else the reader is told to add
     # a rule that is already in it.
-    unused = [n for n in plan.notes if n.startswith(f"{REPO_RULES_PATH} was not used")]
+    # (Cut short: the reason can quote the file, and GitHub refuses a huge issue.)
+    unused = [gh.md_escape(n)[:500] for n in plan.notes
+              if n.startswith(f"{REPO_RULES_PATH} was not used")]
     for a in plan.alerts + unused:
         lines.append(f"- {a}")
     if plan.alerts or unused:
