@@ -1100,10 +1100,13 @@ class MainTests(unittest.TestCase):
         params = [c[2] for c in fake.calls if c[1] == f"{R}/commits"][0]
         self.assertEqual(params, {"path": ".github/main-allowlist.json", "sha": A,
                                   "per_page": 1})
-        code, summary, _, _ = self.run_main(self.repo_rules_routes(rules=[{"name": "bad"}]),
-                                            event())
+        code, summary, _, fake = self.run_main(self.repo_rules_routes(rules=[{"name": "bad"}]),
+                                               event())
         self.assertEqual(code, 1, summary)
         self.assertIn("was not used", summary)
+        # The email says it too, beside its advice to add a rule to that file.
+        self.assertIn("- .github/main-allowlist.json was not used: it is not a valid rules file",
+                      self.issue_bodies(fake)[-1])
 
     def test_repo_rules_need_every_fact_proven(self):
         cases = {

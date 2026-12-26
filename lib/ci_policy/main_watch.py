@@ -145,7 +145,7 @@ class PushPlan:
 
 REPO_RULES_PATH = ".github/main-allowlist.json"
 # ci-shared is public, so its list must never name a private repo: a repo's own
-# file is the place every message points at. The git hook does not read that file.
+# file is the place both messages here point at. The git hook does not read that file.
 WHERE_RULES_GO = (f"Add its rule to this repo's own `{REPO_RULES_PATH}`, through a PR. A machine "
                   "that pushes it directly needs the rule in a list its git hook reads too (see "
                   "The allowlist in ci-shared's README). Never name a private repo in ci-shared's "
@@ -924,9 +924,12 @@ def render_issue_body(repo: str, branch: str, event: Dict[str, Any], plan: PushP
         lines = [f"**main-watch** found changes on `{branch}` that did not come through a "
                  "merged PR with passing checks.", "",
                  f"Push `{before}..{after}` by `{pusher}`. [Workflow run]({run_url})", ""]
-    for a in plan.alerts:
+    # A rules file that was there and not used: else the reader is told to add
+    # a rule that is already in it.
+    unused = [n for n in plan.notes if n.startswith(f"{REPO_RULES_PATH} was not used")]
+    for a in plan.alerts + unused:
         lines.append(f"- {a}")
-    if plan.alerts:
+    if plan.alerts or unused:
         lines.append("")
     if flagged:
         lines += ["| Commit | Subject | Why |", "| --- | --- | --- |"]

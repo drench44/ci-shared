@@ -830,7 +830,8 @@ def pre_push(remote: str, url: str, lines: Iterable[str], cwd: Optional[str] = N
               "  Public repo: policy/main-allowlist.json in drench44/ci-shared.\n"
               "  Private repo: never there, because that file is public. Its rule goes in\n"
               "  ~/.config/ci-policy/private-allowlist.json for this hook, and in the repo's own\n"
-              "  .github/main-allowlist.json for main-watch.\n"
+              "  .github/main-allowlist.json for main-watch. The two have different shapes, see\n"
+              "  The allowlist in ci-shared's README.\n"
               "  Humans can break glass with\n"
               "  CI_POLICY_ALLOW_MAIN_PUSH=1 git push ...", file=sys.stderr)
     return status
