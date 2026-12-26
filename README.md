@@ -91,8 +91,8 @@ labels change.
 ## Main watch
 
 Add `examples/main-watch.yml` as `.github/workflows/main-watch.yml` (branch
-`master` for repos that use it). Pin it to a ci-policy commit by full SHA and
-pass the same SHA as `ci-policy-ref`. Keep the example's concurrency group:
+`master` for repos that use it). Pin it to a ci-policy commit by full SHA (see
+Pinning). Keep the example's concurrency group:
 scheduled re-checks share one group (waiting ones collapse into the newest),
 and each push run has its own, because a push run cancelled while waiting
 would leave its commits unjudged. On every push to the default branch,
@@ -220,7 +220,7 @@ limit does not fail the job; the issue is the signal.
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `runs-on` | `'"ubuntu-latest"'` | JSON for runs-on |
-| `ci-policy-ref` | `main` | Ref of this repo to run. Keep it the same as the ref in `uses:` |
+| `ci-policy-ref` | empty | Leave it out: the job runs the code of the commit in `uses:`. See Pinning |
 | `days` | `7` | Window length |
 | `max-median-minutes` | `60` | Limit for the first-time-green median, last push to merge |
 | `min-first-green-percent` | `80` | Lowest first-time-green share |
@@ -239,9 +239,8 @@ permissions:
   issues: write
 jobs:
   numbers:
-    uses: drench44/ci-shared/.github/workflows/delivery-numbers.yml@<full sha> # main @ <short sha>
+    uses: drench44/ci-shared/.github/workflows/delivery-numbers.yml@<full sha> # main
     with:
-      ci-policy-ref: <full sha>
       runs-on: '"ubuntu-latest"'
 ```
 
@@ -271,7 +270,8 @@ bump, landed as the merge (or squash) commit of a PR merged into the watched
 branch with green checks. Green checks prove nothing about a rigged
 workflow, so "pure" is checked on the whole file before and after: the only
 lines that differ are job-level `uses: drench44/ci-shared/...@<sha>` lines
-and that job's `with: ci-policy-ref:`, one new sha for the file, that sha is
+and that job's `with: ci-policy-ref:` where a caller still has one, one new
+sha for the file, that sha is
 on ci-shared's main, and the file uses no YAML anchors, aliases, merge keys,
 extra documents or tabs. Anything else, a renamed, added or removed
 workflow, a file list that may be cut short (100 or more files), or a file
@@ -551,7 +551,21 @@ Every third-party action in this repo's workflows is pinned to a full commit
 SHA (a docker action to its image digest) with a comment naming the version,
 and `tests/test_workflows.py` fails on anything else. Dependabot
 (`.github/dependabot.yml`) proposes updates, which keep the comment in step.
-Callers pin ci-policy itself the same way.
+
+Callers pin ci-policy itself the same way, in one place: the SHA in `uses:`.
+Each reusable workflow here checks out the policy code of the commit it was
+called at (GitHub reports it as `job.workflow_sha`), so the workflow file and
+the code it runs can not drift apart, and a tool that moves the `uses:` pin
+moves the code with it. `examples/dependabot.yml` has Dependabot open one
+grouped pull request a week for that. Dependabot does not rewrite a comment
+beside the pin, so keep that comment to the branch name (`# main`), which
+stays true. The `ci-policy-ref` input stays as an override and is empty by
+default. Set it only to run another
+commit's code (this repo's own main watch does, see Main watch) or on a
+self-hosted runner too old to report `job.workflow_sha`; with neither value
+the job fails and says so, and never falls back to a branch. A caller that
+still passes `ci-policy-ref` must keep it equal to the SHA in `uses:`, and
+should drop it, since Dependabot moves only `uses:`.
 
 ## Tests
 

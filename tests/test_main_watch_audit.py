@@ -699,6 +699,18 @@ class PinBumpTests(unittest.TestCase):
         # Its own main-watch status (from the bumped workflow) is trusted too.
         self.assertEqual(self.problems(pin_routes()), [])
 
+    def test_a_caller_that_pins_in_one_place(self):
+        one_old = CALLER.replace(f"      ci-policy-ref: {OLD}\n", "").replace(" @ aaaaaaa", "")
+        one_new = one_old.replace(OLD, NEW)
+        self.assertNotIn("ci-policy-ref", one_old)
+        # A bump of uses: alone, the only pin such a caller has, is a pure pin bump.
+        self.assertEqual(self.problems(pin_routes(after_text=one_new, before_text=one_old)), [])
+        # The change that drops the input takes a line out, so it is reported (once per caller).
+        self.assert_reported(pin_routes(after_text=one_new, before_text=CALLER))
+        # uses: moved with an old ci-policy-ref left behind: two commits in one file.
+        left = CALLER.replace(f"@{OLD}", f"@{NEW}")
+        self.assert_reported(pin_routes(after_text=left, before_text=CALLER))
+
     def test_any_other_workflow_edit_is_reported(self):
         edits = {
             "another input": BUMPED.replace('"self-hosted"', '"ubuntu-latest"'),

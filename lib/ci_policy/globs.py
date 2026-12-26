@@ -1,6 +1,8 @@
 """Path glob matching shared by pr-policy and main-watch.
 
-Rules (close to .gitignore, and the same for every input that takes globs):
+Rules (close to .gitignore, and the same for every input that takes globs,
+except that pr-policy's ``rules-globs-extra`` takes fewer forms: see
+``_rules_extra`` in ``pr_policy.py`` and the README):
 
 * A pattern with no slash matches the file's base name at any depth:
   ``*.md`` matches ``README.md`` and ``docs/a/b.md``.

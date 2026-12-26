@@ -24,11 +24,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   watch:
-    # Pin to a ci-policy commit (full SHA), and pass the same SHA as
-    # ci-policy-ref: it picks the watch code and the allowlist.
-    uses: drench44/ci-shared/.github/workflows/main-watch.yml@<full sha> # main @ <short sha>
+    # Pin to a ci-policy commit (full SHA): it picks the watch code and the
+    # allowlist.
+    uses: drench44/ci-shared/.github/workflows/main-watch.yml@<full sha> # main
     with:
-      ci-policy-ref: <full sha>
       # Private repo: your self-hosted runner labels. Public repo: '"ubuntu-latest"'.
       runs-on: '["self-hosted"]'
       # Optional: checks that must be present and green on every PR head.

@@ -1,0 +1,15 @@
+# Add to .github/dependabot.yml in a repo that calls ci-policy's workflows (merge
+# the group into the github-actions entry the repo already has, and set that
+# entry's interval to weekly: there is one entry per ecosystem and directory,
+# and the group runs on its schedule). Once a week Dependabot opens one pull request that
+# moves every ci-policy pin in the repo to the newest commit on ci-policy's main.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      ci-policy:
+        patterns:
+          - "drench44/ci-shared*"

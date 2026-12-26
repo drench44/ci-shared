@@ -1,0 +1,8 @@
+# actionlint (1.7.12 and older) has no entry for the job.workflow_* fields GitHub
+# documents for the job context, which the reusable workflows here use to find
+# their own commit (see Pinning in the README). This one message is ignored
+# until the pinned actionlint knows the field; drop the entry then.
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      - 'property "workflow_sha" is not defined in object type'

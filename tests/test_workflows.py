@@ -60,6 +60,119 @@ class PinTests(unittest.TestCase):
                     self.assertNotRegex(ref, r"@(main|master)$")
 
 
+# Every workflow here that other repos call.
+REUSABLE = tuple(os.path.basename(p) for p in WORKFLOWS if re.search(r"(?m)^  workflow_call:", read(p)))
+
+
+def pick_step(text):
+    """The run block of the "Pick the ci-policy commit" step, dedented."""
+    start = text.index("      - name: Pick the ci-policy commit\n")
+    block = text[start:text.index("      - name: Check out ci-policy\n", start)]
+    lines = block[block.index("        run: |\n") + len("        run: |\n"):].splitlines()
+    return "\n".join(line[10:] for line in lines) + "\n"
+
+
+class OwnCommitTests(unittest.TestCase):
+    """A reusable workflow runs the policy code of the commit it was called at."""
+
+    def test_the_reusable_workflows_are_found(self):
+        self.assertEqual(set(REUSABLE), {"pr-policy.yml", "main-watch.yml", "delivery-numbers.yml"})
+
+    def test_the_pick_step_cannot_be_skipped_or_fail_quietly(self):
+        # An `if:`, a continue-on-error or another id would leave the checkout an empty
+        # ref, which checks out a branch. The step is exactly these lines, then its script.
+        for name in REUSABLE:
+            text = read(os.path.join(ROOT, ".github", "workflows", name))
+            start = text.index("      - name: Pick the ci-policy commit\n")
+            head = text[start:text.index("        run: |\n", start)]
+            end = text.index("      - name: Check out ci-policy\n", start)
+            with self.subTest(workflow=name):
+                self.assertEqual(head, "      - name: Pick the ci-policy commit\n"
+                                       "        id: policy\n"
+                                       "        env:\n"
+                                       "          GIVEN: ${{ inputs.ci-policy-ref }}\n"
+                                       "          OWN: ${{ job.workflow_sha }}\n")
+                # Nothing but the script between `run: |` and the next step.
+                body = text[start + len(head) + len("        run: |\n"):end]
+                self.assertTrue(all(line.startswith("          ") for line in body.splitlines()), body)
+                self.assertNotIn("continue-on-error", text)
+
+    def test_the_code_comes_from_the_workflows_own_commit(self):
+        for name in REUSABLE:
+            text = read(os.path.join(ROOT, ".github", "workflows", name))
+            with self.subTest(workflow=name):
+                # No default ref: an input left out means "the commit in uses:".
+                self.assertRegex(text, r'(?m)^      ci-policy-ref:\n(?:        .*\n)+?        default: ""\n')
+                self.assertNotRegex(text, r"(?m)^\s+default: (main|master)\s*$")
+                self.assertIn("GIVEN: ${{ inputs.ci-policy-ref }}\n", text)
+                self.assertIn("OWN: ${{ job.workflow_sha }}\n", text)
+                # The checkout takes the picked commit and nothing else.
+                refs = re.findall(r"(?m)^          ref: (.*)$", text)
+                self.assertEqual(refs, ["${{ steps.policy.outputs.ref }}"])
+                self.assertEqual(text.count("repository: drench44/ci-shared\n"), 1)
+                self.assertLess(text.index("- name: Pick the ci-policy commit"),
+                                text.index("- name: Check out ci-policy"))
+
+    def run_pick(self, script, given, own):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "out")
+            open(out, "w").close()
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIVEN": given, "OWN": own,
+                   "GITHUB_OUTPUT": out}
+            done = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
+            return done.returncode, done.stdout, read(out)
+
+    def test_the_pick_step_as_bash(self):
+        own, given = "a" * 40, "b" * 40
+        for name in REUSABLE:
+            script = pick_step(read(os.path.join(ROOT, ".github", "workflows", name)))
+            with self.subTest(workflow=name):
+                self.assertEqual(self.run_pick(script, "", own), (0, "", f"ref={own}\n"))
+                # An override wins: this repo's own main watch runs the code from before a push.
+                code, said, written = self.run_pick(script, given, own)
+                self.assertEqual((code, written), (0, f"ref={given}\n"))
+                # ... and the run says so, since the file and the code then differ.
+                self.assertEqual(said, f"::notice::ci-policy-ref ({given}) is used in place of "
+                                       f"this workflow's own commit ({own})\n")
+                self.assertEqual(self.run_pick(script, given, ""), (0, "", f"ref={given}\n"))
+                self.assertEqual(self.run_pick(script, own, own), (0, "", f"ref={own}\n"))
+                # Spaces are not a commit: an override of only spaces is no override.
+                self.assertEqual(self.run_pick(script, "  ", own), (0, "", f"ref={own}\n"))
+                self.assertEqual(self.run_pick(script, " ", " ")[::2], (1, ""))
+                # Neither known: stop, and write no ref (an empty ref would check out a branch).
+                code, said, written = self.run_pick(script, "", "")
+                self.assertEqual((code, written), (1, ""))
+                self.assertIn("::error::no ci-policy commit to run", said)
+
+    def test_the_three_workflows_share_one_pick_step(self):
+        steps = {pick_step(read(os.path.join(ROOT, ".github", "workflows", n))) for n in REUSABLE}
+        self.assertEqual(len(steps), 1)
+
+    def test_examples_pin_in_one_place(self):
+        for path in EXAMPLES:
+            with self.subTest(path=os.path.basename(path)):
+                self.assertNotIn("ci-policy-ref", read(path))
+
+    def test_own_pr_policy_runs_as_a_caller_would(self):
+        text = read(os.path.join(ROOT, ".github", "workflows", "policy.yml"))
+        job = text[text.index("\n  pr-policy:"):text.index("\n  pin:")]
+        self.assertIn("uses: ./.github/workflows/pr-policy.yml", job)
+        self.assertNotIn("ci-policy-ref", job)
+
+    def test_the_linter_is_told_to_skip_one_message_only(self):
+        # actionlint does not know job.workflow_sha yet. Nothing else may be switched off.
+        text = read(os.path.join(ROOT, ".github", "actionlint.yaml"))
+        rules = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertEqual(rules, ["paths:", ".github/workflows/*.yml:", "ignore:",
+                                 "- 'property \"workflow_sha\" is not defined in object type'"])
+
+    def test_the_dependabot_example_groups_the_ci_policy_pins_weekly(self):
+        text = read(os.path.join(ROOT, "examples", "dependabot.yml"))
+        self.assertIn("package-ecosystem: github-actions\n", text)
+        self.assertIn("      interval: weekly\n", text)
+        self.assertRegex(text, r'groups:\n      ci-policy:\n        patterns:\n          - "drench44/ci-shared\*"\n')
+
+
 class PrPolicyWiringTests(unittest.TestCase):
     def setUp(self):
         self.text = read(os.path.join(ROOT, ".github", "workflows", "pr-policy.yml"))
